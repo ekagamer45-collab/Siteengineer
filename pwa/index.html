@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Laporan Harian - SiteReport Pro</title>
+
+  <!-- iOS Safari Standalone / Add to Home Screen -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Laporan Harian" />
+  <meta name="theme-color" content="#0B3C7D" />
+
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div class="topbar">
+      <div class="topbar-title-wrap">
+        <div class="topbar-title">Laporan Harian</div>
+        <div class="topbar-sub">Memuat aplikasi iPhone PWA...</div>
+      </div>
+    </div>
+    <div class="content">
+      <div class="card row">
+        <span class="spinner spinner-dark"></span>
+        <span>Menyiapkan penyimpanan lokal &amp; koneksi Cloud...</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Input tersembunyi di DOM untuk kestabilan Safari iOS -->
+  <input id="camera-file-input" type="file" accept="image/*" capture="environment" class="hidden" />
+  <input id="gallery-file-input" type="file" accept="image/*" class="hidden" />
+
+  <div id="modal-root"></div>
+
+  <script src="./api.js"></script>
+  <script src="./photo.js"></script>
+  <script src="./app.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
+    }
+  </script>
+</body>
+</html>
