@@ -1,4 +1,4 @@
-/* GPS Map Camera, Crop, Watermark & Thumbnail helper untuk Safari iPhone PWA */
+/* GPS Map Camera, Watermark, Signature & Avatar helper untuk Safari iPhone PWA */
 (function (global) {
   'use strict';
 
@@ -14,9 +14,7 @@
 
   function formatStampDateTime(date) {
     const d = date instanceof Date ? date : new Date();
-    const dayName = ID_DAYS[d.getDay()];
-    const monthName = ID_MONTHS[d.getMonth()];
-    return `${dayName}, ${pad2(d.getDate())} ${monthName} ${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())} WIB`;
+    return `${ID_DAYS[d.getDay()]}, ${pad2(d.getDate())} ${ID_MONTHS[d.getMonth()]} ${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())} WIB`;
   }
 
   function getCurrentGpsPosition(timeoutMs = 9000) {
@@ -151,13 +149,9 @@
   function computeTargetDimensions(aspect, longSide = 1600) {
     const safeAspect = Number(aspect) > 0.2 ? Number(aspect) : 1.5;
     if (safeAspect >= 1) {
-      const w = longSide;
-      const h = Math.round(longSide / safeAspect);
-      return { w, h };
+      return { w: longSide, h: Math.round(longSide / safeAspect) };
     }
-    const h = longSide;
-    const w = Math.round(longSide * safeAspect);
-    return { w, h };
+    return { w: Math.round(longSide * safeAspect), h: longSide };
   }
 
   function drawCenteredCroppedImage(ctx, img, targetW, targetH) {
@@ -166,10 +160,7 @@
     const targetRatio = targetW / targetH;
     const srcRatio = srcW / srcH;
 
-    let sx = 0;
-    let sy = 0;
-    let sw = srcW;
-    let sh = srcH;
+    let sx = 0, sy = 0, sw = srcW, sh = srcH;
     if (srcRatio > targetRatio) {
       sw = Math.round(srcH * targetRatio);
       sx = Math.round((srcW - sw) / 2);
@@ -206,8 +197,7 @@
       fontScale +
       lineGap +
       addrLines.length * (smallScale + lineGap) +
-      (smallScale + lineGap) +
-      (smallScale + lineGap) +
+      (smallScale + lineGap) * 2 +
       (wm.slotLabel ? (smallScale + lineGap) : 0);
 
     const boxH = innerPad * 2 + totalTextHeight;
@@ -237,7 +227,6 @@
     ctx.fillStyle = '#CBD5E1';
     ctx.fillText(coordLine, pad + innerPad, curY);
     curY += smallScale + lineGap;
-
     ctx.fillText(timeLine, pad + innerPad, curY);
     if (wm.slotLabel) {
       curY += smallScale + lineGap;
@@ -267,15 +256,12 @@
     const hdDataUrl = canvas.toDataURL('image/jpeg', 0.86);
     const hdBase64 = hdDataUrl.split(',')[1] || '';
 
-    // Compact thumbnail (220px, q=0.44) persis standar Firebase Android v1.0.11+14
     const tScale = Math.min(1, 220 / Math.max(dims.w, dims.h));
     const tCanvas = document.createElement('canvas');
     tCanvas.width = Math.max(1, Math.round(dims.w * tScale));
     tCanvas.height = Math.max(1, Math.round(dims.h * tScale));
-    const tCtx = tCanvas.getContext('2d');
-    tCtx.drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
-    const thumbDataUrl = tCanvas.toDataURL('image/jpeg', 0.44);
-    const thumbBase64 = thumbDataUrl.split(',')[1] || '';
+    tCanvas.getContext('2d').drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
+    const thumbBase64 = (tCanvas.toDataURL('image/jpeg', 0.44).split(',')[1]) || '';
 
     return {
       hdDataUrl,
@@ -293,10 +279,56 @@
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(srcW * scale));
     canvas.height = Math.max(1, Math.round(srcH * scale));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return (canvas.toDataURL('image/jpeg', 0.44).split(',')[1]) || '';
+  }
+
+  /** Normalisasi gambar TTD (dari kanvas goresan atau upload file) ke 480x240 latar putih bersih (persis Android store.dart). */
+  async function encodeSignatureFromCanvasOrFile(source) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 480;
+    canvas.height = 240;
     const ctx = canvas.getContext('2d');
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const thumbUrl = canvas.toDataURL('image/jpeg', 0.44);
-    return thumbUrl.split(',')[1] || '';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, 480, 240);
+
+    if (source instanceof HTMLCanvasElement) {
+      ctx.drawImage(source, 0, 0, 480, 240);
+    } else {
+      const { img } = await loadImageFromFile(source);
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
+      const ratio = Math.min(460 / srcW, 220 / srcH);
+      const dw = Math.round(srcW * ratio);
+      const dh = Math.round(srcH * ratio);
+      const dx = Math.round((480 - dw) / 2);
+      const dy = Math.round((240 - dh) / 2);
+      ctx.drawImage(img, dx, dy, dw, dh);
+    }
+
+    const hdDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    const hdBase64 = hdDataUrl.split(',')[1] || '';
+    const thumbBase64 = await encodeThumbnailFromDataUrl(hdDataUrl);
+    return { hdDataUrl, hdBase64, thumbBase64, byteLength: Math.round((hdBase64.length * 3) / 4) };
+  }
+
+  /** Kompres avatar pengguna agar muat limit Google Sheets cell (<32KB base64). */
+  async function encodeAvatarFile(file) {
+    const { img } = await loadImageFromFile(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = 240;
+    canvas.height = 240;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, 240, 240);
+    drawCenteredCroppedImage(ctx, img, 240, 240);
+    let q = 0.78;
+    let b64 = (canvas.toDataURL('image/jpeg', q).split(',')[1]) || '';
+    while (b64.length > 34000 && q > 0.35) {
+      q -= 0.1;
+      b64 = (canvas.toDataURL('image/jpeg', q).split(',')[1]) || '';
+    }
+    return b64;
   }
 
   global.SitePhoto = {
@@ -304,6 +336,8 @@
     reverseGeocodeAddress,
     encodeProcessedSlotPhoto,
     encodeThumbnailFromDataUrl,
+    encodeSignatureFromCanvasOrFile,
+    encodeAvatarFile,
     formatStampDateTime,
   };
 })(window);

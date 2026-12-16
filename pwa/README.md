@@ -1,22 +1,17 @@
-# Laporan Harian PWA (iPhone / Safari)
+# Laporan Harian PWA (iPhone / Safari) — Versi Fitur Penuh
 
-Aplikasi Web PWA ringan untuk pelaksana lapangan pengguna **iPhone (Safari)** agar dapat mengisi laporan dan mengirim foto ber-GPS langsung ke Firebase Realtime Database & Google Drive proyek **SiteReport Pro**, terhubung otomatis dengan **APK Android Admin (`v1.0.11+14`)**.
+Aplikasi Web PWA lengkap untuk **iPhone (Safari)** maupun browser desktop/Android yang tersinkron 100% dengan Firebase Realtime Database, Google Drive, dan **APK Android `v1.0.11+14`**.
 
-## Fitur Utama
-- **Gratis 100% & Permanen di Home Screen iPhone** (tanpa kabel, tanpa expired 7 hari, tanpa Apple Developer \$99/tahun).
-- **Sistem 1 Akun = 1 HP Aktif**: selaras dengan `/workspace_sessions/<userId>` pada APK Android terbaru. Jika akun yang sama login di iPhone atau Android lain, sesi lama otomatis terputus tanpa menimpa data.
-- **Tanggal Terkunci**: tanggal Revitalisasi, Rehabilitasi, Dokumentasi Harian, dan Dokumentasi 0% 50% 100% disimpan persis sesuai tanggal lokal (`YYYY-MM-DD`).
-- **Kamera GPS + Stempel Watermark**: memotret dari kamera iPhone dengan watermark proyek, koordinat GPS, alamat, dan waktu, lalu menyinkronkan thumbnail ke Firebase & foto HD ke Google Drive.
-- **Kirim ke Admin**: laporan dari iPhone langsung masuk ke daftar Admin di APK Android untuk di-cek dan diekspor menjadi Excel/PDF.
+## Fitur Lengkap yang Sudah Disamakan dengan APK Android
+- **Revitalisasi**: Hero summary (Hari Lengkap, Foto GPS, Jumlah Ruang), **Tanda Tangan Digital (TTD Ketua P2SP Kiri & TTD Pengawas Kanan)** dengan kanvas gores jari + upload gambar + mode Kosongkan/Reset Bawaan, **Kelola Ruang & 4 Preset Template Ruang**, Arsip Otomatis antar Minggu (`Period Switcher`), Data Harian lengkap (Pekerja CRUD, Alat & Bahan + tambah master, Cuaca multi-rentang, Kegiatan `{text, volume, unit, note}` + Salin Hari Lain), Foto dikelompokkan per Ruang, Undo/Redo, Backup/Restore `.json`, Cetak PDF & Unduh Excel (`.xls`), serta Kirim 1 Hari / 1 Minggu ke Admin.
+- **Rehabilitasi**: Identitas SPK lengkap, Bobot Pekerjaan & Kemajuan Mingguan, Harian lengkap (Libur, Salin Hari, Pekerja, Bahan, Alat, Kegiatan, Cuaca, Catatan, 3 Preset Foto), Progres 0%/50%/100% + Tahap Kustom, Arsip Minggu, Cetak PDF / Excel, dan Kirim ke Admin.
+- **Dokumentasi Harian & Dokumentasi 0% 50% 100%**: Arsip otomatis per tanggal, edit 3 header kolom bebas, Tambah/Hapus Halaman & Titik, Caption & Catatan foto, Cetak PDF / Excel, Kirim ke Admin.
+- **Program Custom**: Buat program baru (Tabel & Foto Bebas / Revitalisasi / Rehabilitasi), edit kolom & baris dinamis, slot foto kustom, Ekspor & Kirim ke Admin.
+- **Pulihkan Data Multi-Perangkat, Profil/Avatar, & Mode Admin/Superadmin**: Pantau kiriman real-time, galeri foto HD Drive, ACC/kelola akun user, serta aturan **1 Akun = 1 HP Aktif**.
 
-## Cara Meng-online-kan (Gratis, ~1 Menit)
-Safari iPhone mewajibkan **HTTPS** agar kamera, GPS, dan *Add to Home Screen* aktif:
-1. Buka dashboard **Cloudflare Pages** (https://pages.cloudflare.com) atau **Netlify Drop** (https://app.netlify.com/drop) dari browser Windows.
-2. Login gratis, lalu **drag-and-drop folder `pwa/` ini** (atau hubungkan ke folder/branch GitHub).
-3. Anda langsung mendapatkan link **`https://...`** permanen.
-
-## Cara Install di iPhone Klien
-1. Kirim link `https://...` tersebut lewat WhatsApp ke klien iPhone.
-2. Minta klien membuka link langsung lewat aplikasi browser **Safari** *(bukan browser bawaan di dalam WhatsApp)*.
-3. Ketuk tombol **Bagikan (Share ⬆️)** -> pilih **Add to Home Screen** *(Tambah ke Layar Utama)*.
-4. Ikon **Laporan Harian** akan terpasang permanen di layar utama iPhone seperti aplikasi biasa.
+## Cara Update Vercel (Tanpa Hapus Deploy!)
+Karena proyek Vercel sudah terhubung ke GitHub (`master`), untuk mengupdate versi terbaru di link Vercel yang sama **tidak perlu hapus deploy**:
+```bat
+git add pwa && git commit -m "feat: samakan fitur lengkap PWA dengan aplikasi Android" && git push origin master
+```
+Vercel akan otomatis mem-build ulang link `https://...vercel.app` Anda dalam ~10 detik! File `vercel.json` dan `sw.js` (`v2`) juga memastikan iPhone Safari langsung memuat pembaruan terbaru.

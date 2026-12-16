@@ -1,10 +1,13 @@
-const CACHE_NAME = 'sitereport-pwa-v1';
+const CACHE_NAME = 'sitereport-pwa-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './api.js',
   './photo.js',
+  './export.js',
+  './modals.js',
+  './admin.js',
   './app.js',
   './config.json',
   './manifest.json',
@@ -35,7 +38,6 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Jangan cache request API Cloud eksternal (Firebase, Apps Script, Nominatim GPS).
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(

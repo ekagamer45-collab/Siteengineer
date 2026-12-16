@@ -36,11 +36,15 @@
   <!-- Input tersembunyi di DOM untuk kestabilan Safari iOS -->
   <input id="camera-file-input" type="file" accept="image/*" capture="environment" class="hidden" />
   <input id="gallery-file-input" type="file" accept="image/*" class="hidden" />
+  <input id="backup-file-input" type="file" accept=".json,application/json" class="hidden" />
 
   <div id="modal-root"></div>
 
   <script src="./api.js"></script>
   <script src="./photo.js"></script>
+  <script src="./export.js"></script>
+  <script src="./modals.js"></script>
+  <script src="./admin.js"></script>
   <script src="./app.js"></script>
   <script>
     if ('serviceWorker' in navigator) {
