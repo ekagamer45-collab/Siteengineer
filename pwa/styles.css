@@ -547,3 +547,222 @@ textarea.input {
 
 @keyframes spin { to { transform: rotate(360deg); } }
 .hidden { display: none !important; }
+
+/* ====== Live 16:9 Rotatable GPS Camera Overlay ====== */
+.cam-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: #060911;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.cam-hidden-video {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 2px;
+  height: 2px;
+  opacity: 0.001;
+  pointer-events: none;
+}
+
+.cam-topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(8, 12, 22, 0.92);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.cam-title-wrap {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+
+.cam-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cam-sub {
+  font-size: 11px;
+  color: #93C5FD;
+}
+
+.cam-gps-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(22, 163, 74, 0.25);
+  border: 1px solid rgba(134, 239, 172, 0.45);
+  color: #DCFCE7;
+  max-width: 130px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cam-stage-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  background: #03060C;
+  overflow: hidden;
+}
+
+.cam-frame-box {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.28);
+}
+
+.cam-stage-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 220px);
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  background: #090D16;
+}
+
+.cam-frame-guides span {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-color: rgba(255, 255, 255, 0.85);
+  border-style: solid;
+  pointer-events: none;
+}
+.cam-frame-guides .g-tl { top: 8px; left: 8px; border-width: 3px 0 0 3px; border-radius: 4px 0 0 0; }
+.cam-frame-guides .g-tr { top: 8px; right: 8px; border-width: 3px 3px 0 0; border-radius: 0 4px 0 0; }
+.cam-frame-guides .g-bl { bottom: 8px; left: 8px; border-width: 0 0 3px 3px; border-radius: 0 0 0 4px; }
+.cam-frame-guides .g-br { bottom: 8px; right: 8px; border-width: 0 3px 3px 0; border-radius: 0 0 4px 0; }
+
+.cam-status-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(6, 9, 17, 0.78);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.cam-controls {
+  padding: 10px 14px 14px;
+  background: rgba(8, 12, 22, 0.96);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cam-tool-row {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cam-pill-btn {
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  min-height: 36px;
+}
+.cam-pill-btn:active { background: rgba(255, 255, 255, 0.25); }
+.cam-pill-accent {
+  background: rgba(245, 158, 11, 0.28);
+  border-color: #F59E0B;
+  color: #FEF3C7;
+}
+
+.cam-shutter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  max-width: 340px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.cam-shutter-btn {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  border: 4px solid #fff;
+  background: transparent;
+  padding: 5px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.cam-shutter-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.cam-shutter-inner {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: #fff;
+  display: block;
+}
+.cam-shutter-btn:active:not(:disabled) .cam-shutter-inner { transform: scale(0.9); }
+
+.cam-action-row {
+  display: flex;
+  gap: 10px;
+}
+
+/* ====== In-Page Print Styling (Aman di iPhone Standalone PWA) ====== */
+.print-only { display: none; }
+@media print {
+  #app, #modal-root { display: none !important; }
+  .print-only { display: block !important; background: #fff; color: #111827; padding: 0; }
+  .print-doc { font-family: Arial, Helvetica, sans-serif; font-size: 11px; color: #111827; }
+  .print-doc h1 { font-size: 15px; margin: 0 0 6px; text-transform: uppercase; text-align: center; }
+  .print-doc h2 { font-size: 12px; margin: 12px 0 6px; padding: 4px 8px; background: #EBF3FC; color: #0B3C7D; border-left: 3px solid #0B3C7D; }
+  .print-doc .page-break { page-break-before: always; }
+  .print-doc table.meta { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+  .print-doc table.meta td { padding: 3px 6px; vertical-align: top; }
+  .print-doc table.grid { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+  .print-doc table.grid th, .print-doc table.grid td { border: 1px solid #94A3B8; padding: 5px 6px; text-align: left; }
+  .print-doc table.grid th { background: #F1F5F9; font-weight: 700; }
+  .print-doc .photo-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px; }
+  .print-doc .photo-grid.cols3 { grid-template-columns: repeat(3, 1fr); }
+  .print-doc .pbox { border: 1px solid #CBD5E1; border-radius: 6px; padding: 5px; break-inside: avoid; }
+  .print-doc .pbox img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; display: block; border-radius: 4px; }
+  .print-doc .pcap { font-size: 10px; font-weight: 700; margin-top: 4px; }
+  .print-doc .sig-row { display: flex; justify-content: space-between; gap: 24px; margin-top: 18px; break-inside: avoid; }
+  .print-doc .sig-col { flex: 1; text-align: center; }
+  .print-doc .sig-box { height: 74px; display: flex; align-items: center; justify-content: center; margin: 6px 0; }
+  .print-doc .sig-box img { max-height: 70px; max-width: 170px; object-fit: contain; }
+}

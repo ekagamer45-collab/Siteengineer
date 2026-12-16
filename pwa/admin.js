@@ -77,6 +77,10 @@
                 </div>`;
             }).join('') : '<div class="muted">Tidak ada foto terlampir pada kiriman ini.</div>'}
           </div>
+          <div class="row-wrap" style="margin-top:4px">
+            <button id="sd-exp-pdf" class="btn btn-amber btn-sm" style="flex:1">📄 Unduh PDF</button>
+            <button id="sd-exp-xls" class="btn btn-outline btn-sm" style="flex:1">📊 Unduh Excel</button>
+          </div>
           <div class="row-between" style="margin-top:6px">
             <button id="sd-del" class="btn btn-danger btn-sm">🗑️ Hapus Kiriman Ini</button>
             <button id="sd-close2" class="btn btn-primary btn-sm">Tutup</button>
@@ -87,6 +91,8 @@
     const close = () => { modalRoot.innerHTML = ''; };
     modalRoot.querySelector('#sd-close').onclick = close;
     modalRoot.querySelector('#sd-close2').onclick = close;
+    modalRoot.querySelector('#sd-exp-pdf').onclick = () => global.SiteExport.exportAdminSubmission(sub, { format: 'pdf', modalRoot });
+    modalRoot.querySelector('#sd-exp-xls').onclick = () => global.SiteExport.exportAdminSubmission(sub, { format: 'xls', modalRoot });
     modalRoot.querySelectorAll('[data-hd-id]').forEach((el) => {
       el.onclick = async () => {
         const fid = el.getAttribute('data-hd-id');

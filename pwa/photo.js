@@ -1,20 +1,112 @@
-/* GPS Map Camera, Watermark, Signature & Avatar helper untuk Safari iPhone PWA */
+/* GPS Map Camera (persis Android lib/gps_stamp.dart), Rotasi 16:9, TTD & Avatar helper untuk Safari iPhone PWA */
 (function (global) {
   'use strict';
 
-  const ID_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const ID_DAYS_MON = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
+  const ID_DAYS_SUN = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
   const ID_MONTHS = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
   ];
 
+  const _tileCache = new Map();
+
   function pad2(n) {
     return String(n).padStart(2, '0');
   }
 
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  /** Format waktu persis GPS Map Camera: `Senin, 23/11/2026 05:14 PM GMT +07:00`. */
+  function formatGpsMapTimestamp(date) {
+    const d = date instanceof Date ? date : new Date(date || Date.now());
+    const jsDay = d.getDay(); // 0=Min .. 6=Sab
+    const dayName = jsDay === 0 ? ID_DAYS_MON[6] : ID_DAYS_MON[jsDay - 1];
+    const h = d.getHours();
+    const hour12 = h % 12 === 0 ? 12 : h % 12;
+    const amPm = h < 12 ? 'AM' : 'PM';
+
+    const offsetMins = -d.getTimezoneOffset(); // +420 untuk WIB (+07:00)
+    const sign = offsetMins < 0 ? '-' : '+';
+    const absMins = Math.abs(offsetMins);
+    const oh = pad2(Math.floor(absMins / 60));
+    const om = pad2(absMins % 60);
+
+    return `${dayName}, ${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()} ${pad2(hour12)}:${pad2(d.getMinutes())} ${amPm} GMT ${sign}${oh}:${om}`;
+  }
+
   function formatStampDateTime(date) {
-    const d = date instanceof Date ? date : new Date();
-    return `${ID_DAYS[d.getDay()]}, ${pad2(d.getDate())} ${ID_MONTHS[d.getMonth()]} ${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())} WIB`;
+    const d = date instanceof Date ? date : new Date(date || Date.now());
+    return `${ID_DAYS_SUN[d.getDay()]}, ${pad2(d.getDate())} ${ID_MONTHS[d.getMonth()]} ${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())} WIB`;
+  }
+
+  /**
+   * Port persis `parseGpsAddress` dari lib/gps_stamp.dart:
+   * - headline: `Kecamatan ..., Jawa Timur, Indonesia`
+   * - fullAddress: alamat lengkap jalan/desa/kecamatan/kabupaten/provinsi/kodepos/Indonesia
+   */
+  function parseGpsAddress(rawAddress, fallbackArea = '') {
+    const raw = String(rawAddress || '').trim();
+    const parts = raw
+      .split(',')
+      .map((e) => e.trim())
+      .filter(Boolean);
+
+    if (!parts.length) {
+      const area = String(fallbackArea || '').trim() || 'Lokasi Proyek Lapangan';
+      const headline = `${area}, Indonesia`;
+      return { headline, fullAddress: headline };
+    }
+
+    let kec = null;
+    for (const p of parts) {
+      const low = p.toLowerCase();
+      if (low.includes('kec.') || low.includes('kecamatan')) {
+        kec = p.replace(/^(?:kecamatan|kec\.?)\s*/i, 'Kecamatan ');
+        break;
+      }
+    }
+    if (!kec) {
+      kec = parts.find((p) => {
+        const low = p.toLowerCase();
+        return !low.startsWith('jl.') && !low.startsWith('jalan') && !low.includes('indonesia');
+      }) || parts[0];
+    }
+
+    let prov = null;
+    const provHints = [
+      'jawa', 'sumatera', 'kalimantan', 'sulawesi', 'bali', 'papua',
+      'banten', 'jakarta', 'yogyakarta', 'nusa tenggara', 'maluku',
+      'timur', 'barat', 'tengah', 'utara', 'selatan',
+    ];
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      const low = p.toLowerCase();
+      if (low === 'indonesia') continue;
+      const cleaned = p.replace(/\b\d{5}\b/g, '').trim();
+      if (!cleaned) continue;
+      if (provHints.some((h) => low.includes(h))) {
+        prov = cleaned;
+        break;
+      }
+    }
+    if (!prov) {
+      prov = parts.length >= 2
+        ? parts[parts.length - 2].replace(/\b\d{5}\b/g, '').trim()
+        : 'Jawa Timur';
+    }
+    if (!prov) prov = 'Indonesia';
+
+    const headline = (prov.toLowerCase() === 'indonesia' || prov === kec)
+      ? `${kec}, Indonesia`
+      : `${kec}, ${prov}, Indonesia`;
+
+    const hasIndonesia = parts.some((p) => p.toLowerCase() === 'indonesia');
+    const fullAddress = hasIndonesia ? parts.join(', ') : `${parts.join(', ')}, Indonesia`;
+
+    return { headline, fullAddress };
   }
 
   function getCurrentGpsPosition(timeoutMs = 9000) {
@@ -48,7 +140,7 @@
           clearTimeout(timer);
           resolve(null);
         },
-        { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 30000 },
+        { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 25000 },
       );
     });
   }
@@ -56,7 +148,7 @@
   async function reverseGeocodeAddress(lat, lng) {
     if (lat == null || lng == null) return '';
     try {
-      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=17&addressdetails=1`;
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`;
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 4500);
       const resp = await fetch(url, {
@@ -68,18 +160,127 @@
       const j = await resp.json();
       const addr = j && j.address ? j.address : null;
       if (addr) {
-        const parts = [
-          addr.road || addr.pedestrian || addr.residential || '',
-          addr.village || addr.suburb || addr.hamlet || '',
-          addr.city_district || addr.subdistrict || '',
-          addr.city || addr.town || addr.county || '',
-          addr.state || '',
-        ].filter(Boolean);
-        if (parts.length > 0) return parts.join(', ');
+        const roadBase = addr.road || addr.pedestrian || addr.residential || addr.footway || '';
+        const roadPart = roadBase
+          ? (addr.house_number ? `${roadBase} No.${addr.house_number}` : roadBase)
+          : '';
+        const villagePart = addr.village || addr.hamlet || addr.neighbourhood || addr.suburb || '';
+        let kecPart = addr.city_district || addr.subdistrict || addr.municipality || '';
+        if (kecPart && !/^kec/i.test(kecPart)) {
+          kecPart = `Kecamatan ${kecPart}`;
+        }
+        let kabPart = addr.county || addr.city || addr.town || '';
+        if (kabPart && !/^(kabupaten|kab\.?|kota)\s/i.test(kabPart) && addr.county && !addr.city) {
+          kabPart = `Kabupaten ${kabPart}`;
+        }
+        const statePart = addr.state || '';
+        const postPart = addr.postcode || '';
+        const stateWithPost = [statePart, postPart].filter(Boolean).join(' ');
+
+        const parts = [roadPart, villagePart, kecPart, kabPart, stateWithPost, 'Indonesia']
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+
+        // Deduplikasi urutan agar tidak berulang
+        const dedup = [];
+        for (const p of parts) {
+          if (!dedup.some((x) => x.toLowerCase() === p.toLowerCase())) {
+            dedup.push(p);
+          }
+        }
+        if (dedup.length >= 2) return dedup.join(', ');
       }
-      return (j && j.display_name) ? String(j.display_name).split(',').slice(0, 4).join(', ') : '';
+      return (j && j.display_name) ? String(j.display_name).split(',').slice(0, 6).join(', ') : '';
     } catch (_) {
       return '';
+    }
+  }
+
+  function latLngToTile(lat, lng, zoom = 17) {
+    const n = 1 << zoom;
+    const xFloat = ((lng + 180.0) / 360.0) * n;
+    const latRad = clamp(lat, -85.0, 85.0) * Math.PI / 180.0;
+    const yFloat = (1.0 - Math.log(Math.tan(latRad) + 1.0 / Math.cos(latRad)) / Math.PI) / 2.0 * n;
+    const tx = clamp(Math.floor(xFloat), 0, n - 1);
+    const ty = clamp(Math.floor(yFloat), 0, n - 1);
+    return {
+      z: zoom,
+      tx,
+      ty,
+      fracX: clamp(xFloat - tx, 0, 1),
+      fracY: clamp(yFloat - ty, 0, 1),
+    };
+  }
+
+  function loadCorsImage(url, timeoutMs = 2200) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          resolve(null);
+        }
+      }, timeoutMs);
+      img.onload = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(img.naturalWidth > 0 ? img : null);
+      };
+      img.onerror = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(null);
+      };
+      img.src = url;
+    });
+  }
+
+  /**
+   * Ambil ubin satelit + label jalan ArcGIS (CORS `*` sehingga kanvas tetap bersih untuk toDataURL!).
+   * Hasil dikomposit ke offscreen canvas 256x256 dan di-cache. Mengembalikan null jika offline.
+   */
+  async function fetchSatelliteMapTile(lat, lng, timeoutMs = 2200) {
+    if (lat == null || lng == null || Number.isNaN(Number(lat)) || Number.isNaN(Number(lng))) {
+      return null;
+    }
+    const info = latLngToTile(Number(lat), Number(lng), 17);
+    const key = `${info.z}/${info.tx}/${info.ty}`;
+    if (_tileCache.has(key)) return _tileCache.get(key);
+
+    const satUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${info.z}/${info.ty}/${info.tx}`;
+    const roadUrl = `https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${info.z}/${info.ty}/${info.tx}`;
+    const lblUrl = `https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/${info.z}/${info.ty}/${info.tx}`;
+
+    const [satImg, roadImg, lblImg] = await Promise.all([
+      loadCorsImage(satUrl, timeoutMs),
+      loadCorsImage(roadUrl, timeoutMs),
+      loadCorsImage(lblUrl, timeoutMs),
+    ]);
+
+    if (!satImg) return null;
+
+    try {
+      const c = document.createElement('canvas');
+      c.width = satImg.naturalWidth || 256;
+      c.height = satImg.naturalHeight || 256;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(satImg, 0, 0, c.width, c.height);
+      if (roadImg) ctx.drawImage(roadImg, 0, 0, c.width, c.height);
+      if (lblImg) ctx.drawImage(lblImg, 0, 0, c.width, c.height);
+      // Pastikan kanvas tidak tainted sebelum dimasukkan ke cache
+      c.toDataURL('image/png');
+      if (_tileCache.size > 24) {
+        const firstKey = _tileCache.keys().next().value;
+        _tileCache.delete(firstKey);
+      }
+      _tileCache.set(key, c);
+      return c;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -107,7 +308,7 @@
   }
 
   function drawRoundedRect(ctx, x, y, w, h, r) {
-    const rr = Math.min(r, w / 2, h / 2);
+    const rr = Math.max(0, Math.min(r, w / 2, h / 2));
     ctx.beginPath();
     ctx.moveTo(x + rr, y);
     ctx.arcTo(x + w, y, x + w, y + h, rr);
@@ -115,6 +316,23 @@
     ctx.arcTo(x, y + h, x, y, rr);
     ctx.arcTo(x, y, x + w, y, rr);
     ctx.closePath();
+  }
+
+  function truncateSingleLine(ctx, text, maxWidth) {
+    const raw = String(text || '').trim();
+    if (!raw) return '';
+    if (ctx.measureText(raw).width <= maxWidth) return raw;
+    let lo = 0;
+    let hi = raw.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (ctx.measureText(`${raw.slice(0, mid)}…`).width <= maxWidth) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo > 0 ? `${raw.slice(0, lo)}…` : '…';
   }
 
   function wrapLines(ctx, text, maxWidth, maxLines) {
@@ -137,26 +355,360 @@
       }
     }
     if (lines.length < maxLines) {
-      let clipped = current;
-      while (clipped.length > 3 && ctx.measureText(`${clipped}...`).width > maxWidth) {
-        clipped = clipped.slice(0, -1);
-      }
-      lines.push(clipped !== current ? `${clipped}...` : clipped);
+      lines.push(truncateSingleLine(ctx, current, maxWidth));
     }
     return lines.slice(0, maxLines);
   }
 
+  /** Port persis `_computeStampMetrics` dari lib/gps_stamp.dart */
+  function computeStampMetrics(targetW, targetH) {
+    const isVertical = targetW < targetH;
+    const scaleByW = (isVertical ? (targetW / 780.0) : (targetW / 1150.0)) * 0.90;
+    const maxOverlayRatio = targetH * 0.25;
+    const estOverlay = 165.0 * scaleByW;
+    const scale = (estOverlay > maxOverlayRatio && maxOverlayRatio > 40)
+      ? scaleByW * (maxOverlayRatio / estOverlay)
+      : scaleByW;
+
+    const marginX = isVertical
+      ? Math.max(20.0 * scale, targetW * 0.05)
+      : Math.max(52.0 * scale, targetW * 0.08);
+    const marginBottom = 48.0 * scale;
+    const mapSize = 118.0 * scale;
+    const gap = 8.5 * scale;
+    const cardW = Math.max(120.0, targetW - marginX * 2 - mapSize - gap);
+    const cardH = mapSize;
+    const pillW = Math.min(cardW * 0.65, 172.0 * scale);
+    const pillH = 24.0 * scale;
+    const pillGap = 4.0 * scale;
+    const overlayH = cardH + pillH + pillGap + marginBottom + 8.0 * scale;
+
+    return { marginX, marginBottom, mapSize, gap, cardW, cardH, pillW, pillH, pillGap, overlayH, scale };
+  }
+
+  /** Port persis `_drawGoogleMapsPin` dari lib/gps_stamp.dart */
+  function drawGoogleMapsPin(ctx, cx, cy, scale) {
+    const r = 11.0 * scale;
+    const hx = cx;
+    const hy = cy - 14.0 * scale;
+
+    // Bayangan oval
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.40)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 2.0 * scale, r * 0.55, r * 0.21, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bentuk teardrop merah Google Maps (#EA4335)
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.bezierCurveTo(
+      cx - r * 0.55, cy - r * 0.6,
+      hx - r, hy + r * 0.35,
+      hx - r, hy,
+    );
+    ctx.arc(hx, hy, r, Math.PI, Math.PI * 2, false);
+    ctx.bezierCurveTo(
+      hx + r, hy + r * 0.35,
+      cx + r * 0.55, cy - r * 0.6,
+      cx, cy,
+    );
+    ctx.closePath();
+
+    ctx.fillStyle = '#EA4335';
+    ctx.fill();
+    ctx.strokeStyle = '#B31412';
+    ctx.lineWidth = clamp(1.2 * scale, 1.0, 3.0);
+    ctx.stroke();
+
+    // Lubang bulat gelap khas pin Google Maps
+    ctx.beginPath();
+    ctx.arc(hx, hy, r * 0.36, 0, Math.PI * 2);
+    ctx.fillStyle = '#6B0F0E';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /** Port persis `_drawFallbackSatelliteMap` dari lib/gps_stamp.dart */
+  function drawFallbackSatelliteMap(ctx, mapRect, lat, lng, scale) {
+    const { x, y, w, h } = mapRect;
+    ctx.fillStyle = '#4A5448';
+    ctx.fillRect(x, y, w, h);
+
+    const safeLat = Number.isFinite(Number(lat)) ? Number(lat) : -7.5125;
+    const safeLng = Number.isFinite(Number(lng)) ? Number(lng) : 112.5529;
+    let seed = (Math.abs(Math.round(safeLat * 10000)) ^ Math.abs(Math.round(safeLng * 10000))) + 7;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    const colors = [
+      'rgba(106, 112, 104, 0.78)',
+      'rgba(140, 122, 107, 0.78)',
+      'rgba(83, 107, 76, 0.78)',
+      'rgba(158, 165, 172, 0.78)',
+      'rgba(110, 92, 80, 0.78)',
+      'rgba(62, 75, 60, 0.78)',
+    ];
+    for (let i = 0; i < 36; i++) {
+      const bw = (10.0 + nextRand() * 24.0) * scale;
+      const bh = (8.0 + nextRand() * 20.0) * scale;
+      const bx = x + nextRand() * Math.max(1, w - bw);
+      const by = y + nextRand() * Math.max(1, h - bh);
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.fillRect(bx, by, bw, bh);
+    }
+
+    // Jalan besar & gang kecil
+    ctx.strokeStyle = '#D6D2C9';
+    ctx.lineWidth = 6.0 * scale;
+    ctx.beginPath();
+    ctx.moveTo(x, y + h * 0.48);
+    ctx.lineTo(x + w, y + h * 0.44);
+    ctx.moveTo(x + w * 0.45, y);
+    ctx.lineTo(x + w * 0.52, y + h);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#B8B4AB';
+    ctx.lineWidth = 3.0 * scale;
+    ctx.beginPath();
+    ctx.moveTo(x, y + h * 0.22);
+    ctx.lineTo(x + w, y + h * 0.25);
+    ctx.moveTo(x + w * 0.22, y);
+    ctx.lineTo(x + w * 0.18, y + h);
+    ctx.stroke();
+  }
+
+  /** Port persis `_drawMapSquareContent` dari lib/gps_stamp.dart */
+  function drawMapSquareContent(ctx, mapRect, wm, tileImg, scale) {
+    const { x, y, w, h } = mapRect;
+    const radius = 6.0 * scale;
+    const lat = wm && wm.lat != null ? Number(wm.lat) : null;
+    const lng = wm && wm.lng != null ? Number(wm.lng) : null;
+
+    ctx.save();
+    drawRoundedRect(ctx, x, y, w, h, radius);
+    ctx.clip();
+
+    if (tileImg && lat != null && lng != null) {
+      const info = latLngToTile(lat, lng, 17);
+      const tw = tileImg.naturalWidth || tileImg.width || 256;
+      const th = tileImg.naturalHeight || tileImg.height || 256;
+      const cropW = tw * 0.65;
+      const cropH = th * 0.65;
+      const sx = clamp(info.fracX * tw - cropW / 2, 0, tw - cropW);
+      const sy = clamp(info.fracY * th - cropH / 2, 0, th - cropH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(tileImg, sx, sy, cropW, cropH, x, y, w, h);
+    } else {
+      drawFallbackSatelliteMap(ctx, mapRect, lat, lng, scale);
+    }
+
+    // Vignette lembut di bagian bawah agar tulisan Google jelas
+    const grad = ctx.createLinearGradient(0, y + h - 34.0 * scale, 0, y + h);
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0.53)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y + h - 34.0 * scale, w, 34.0 * scale);
+
+    // Pin merah tepat di tengah kotak peta
+    drawGoogleMapsPin(ctx, x + w / 2, y + h / 2 + 2.0 * scale, scale);
+
+    // Teks "Google" putih dengan outline gelap bersih (persis gambar ke-3)
+    const gFont = 19.5 * scale;
+    ctx.font = `600 ${gFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = clamp(3.2 * scale, 1.6, 6.0);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+    ctx.strokeText('Google', x + w / 2, y + h - 4.0 * scale);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('Google', x + w / 2, y + h - 4.0 * scale);
+
+    ctx.restore();
+
+    // Garis tepi putih halus
+    ctx.save();
+    drawRoundedRect(ctx, x, y, w, h, radius);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.40)';
+    ctx.lineWidth = clamp(1.0 * scale, 1.0, 2.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Port persis `_drawIndonesiaFlag` dari lib/gps_stamp.dart */
+  function drawIndonesiaFlag(ctx, x, y, w, h, scale) {
+    const r = 2.5 * scale;
+    ctx.save();
+    drawRoundedRect(ctx, x, y, w, h, r);
+    ctx.clip();
+    ctx.fillStyle = '#E51C23';
+    ctx.fillRect(x, y, w, h / 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(x, y + h / 2, w, h / 2);
+    ctx.restore();
+
+    ctx.save();
+    drawRoundedRect(ctx, x, y, w, h, r);
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.33)';
+    ctx.lineWidth = clamp(0.8 * scale, 0.8, 1.8);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Port persis `_drawBadgePill` dari lib/gps_stamp.dart */
+  function drawBadgePill(ctx, pillRect, scale) {
+    const { x, y, w, h } = pillRect;
+    ctx.save();
+    drawRoundedRect(ctx, x, y, w, h, 5.0 * scale);
+    ctx.fillStyle = 'rgba(16, 18, 22, 0.53)';
+    ctx.fill();
+
+    // Mini ikon aplikasi GPS Map Camera (biru-hijau + pin kuning)
+    const iconSize = h * 0.68;
+    const ix = x + 6.0 * scale;
+    const iy = y + (h - iconSize) / 2;
+    ctx.save();
+    drawRoundedRect(ctx, ix, iy, iconSize, iconSize, 3.0 * scale);
+    ctx.clip();
+    ctx.fillStyle = '#1E88E5';
+    ctx.fillRect(ix, iy, iconSize, iconSize);
+    ctx.fillStyle = '#43A047';
+    ctx.fillRect(ix, iy + iconSize * 0.52, iconSize, iconSize * 0.48);
+    ctx.fillStyle = '#FFD54F';
+    ctx.beginPath();
+    ctx.arc(ix + iconSize / 2, iy + iconSize * 0.42, iconSize * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Teks "GPS Map Camera" adaptif muat di pill
+    const maxTextW = Math.max(20.0, w - iconSize - 14.0 * scale);
+    let pillFont = 10.2 * scale;
+    for (let step = 0; step < 5; step++) {
+      ctx.font = `600 ${pillFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      const tw = ctx.measureText('GPS Map Camera').width;
+      if (tw <= maxTextW) break;
+      pillFont *= clamp(maxTextW / tw, 0.75, 0.96);
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('GPS Map Camera', ix + iconSize + 5.0 * scale, y + h / 2 + 0.5 * scale);
+    ctx.restore();
+  }
+
+  /**
+   * Gambar stampel GPS Map Camera persis foto referensi ke-3 (lib/gps_stamp.dart)
+   * ke atas kanvas (dipakai saat pratinjau kamera live maupun hasil jepretan final).
+   */
+  function drawGpsMapStamp(ctx, targetW, targetH, wm, tileImg = null) {
+    if (!wm) return;
+    const m = computeStampMetrics(targetW, targetH);
+    const scale = m.scale;
+
+    const cardBottom = targetH - m.marginBottom;
+    const cardTop = cardBottom - m.cardH;
+    const mapRect = { x: m.marginX, y: cardTop, w: m.mapSize, h: m.mapSize };
+    const cardRect = { x: mapRect.x + mapRect.w + m.gap, y: cardTop, w: m.cardW, h: m.cardH };
+
+    // 1. Kotak peta geografis satelit + pin Google Maps merah + teks "Google" di kiri
+    drawMapSquareContent(ctx, mapRect, wm, tileImg, scale);
+
+    // 2. Pill "GPS Map Camera" di atas pojok kanan kartu
+    const pillRect = {
+      x: cardRect.x + cardRect.w - m.pillW,
+      y: cardRect.y - m.pillH - m.pillGap,
+      w: m.pillW,
+      h: m.pillH,
+    };
+    drawBadgePill(ctx, pillRect, scale);
+
+    // 3. Kartu hitam transparan membulat (~42% opacity persis Android)
+    ctx.save();
+    drawRoundedRect(ctx, cardRect.x, cardRect.y, cardRect.w, cardRect.h, 11.0 * scale);
+    ctx.fillStyle = 'rgba(12, 14, 18, 0.42)';
+    ctx.fill();
+
+    const parsed = parseGpsAddress(wm.address || '', wm.fallbackArea || wm.projectTitle || '');
+    const padX = 14.0 * scale;
+    const padY = 10.0 * scale;
+    const textMaxW = clamp(cardRect.w - padX * 2, 80.0, 2000.0);
+    const flagW = 20.0 * scale;
+    const flagH = 13.0 * scale;
+    const textLeft = cardRect.x + padX;
+    const gapTiny = 4.0 * scale;
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+
+    let curY = cardRect.y + padY;
+
+    // Baris 1: Headline + Bendera Indonesia
+    const headFont = 17.5 * scale;
+    const headLineH = headFont * 1.15;
+    ctx.font = `600 ${headFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = '#FFFFFF';
+    const headStr = truncateSingleLine(ctx, parsed.headline, clamp(textMaxW - flagW - 8.0 * scale, 50.0, textMaxW));
+    ctx.fillText(headStr, textLeft, curY);
+    const headW = ctx.measureText(headStr).width;
+    drawIndonesiaFlag(
+      ctx,
+      textLeft + headW + 7.0 * scale,
+      curY + (headLineH - flagH) / 2 - 0.5 * scale,
+      flagW,
+      flagH,
+      scale,
+    );
+    curY += headLineH + gapTiny;
+
+    // Baris 2-3: Alamat lengkap (maks 2 baris)
+    const bodyFont = 11.2 * scale;
+    const bodyLineH = bodyFont * 1.24;
+    ctx.font = `400 ${bodyFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+    const addrLines = wrapLines(ctx, parsed.fullAddress, textMaxW, 2);
+    for (const ln of addrLines) {
+      ctx.fillText(ln, textLeft, curY);
+      curY += bodyLineH;
+    }
+    curY += gapTiny * 0.7;
+
+    // Baris 4: Koordinat Lat & Long
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.93)';
+    const coordStr = (wm.lat != null && wm.lng != null)
+      ? `Lat ${Number(wm.lat).toFixed(6)}° Long ${Number(wm.lng).toFixed(6)}°`
+      : 'Lat --.------° Long ---.------° (GPS menunggu sinyal)';
+    ctx.fillText(truncateSingleLine(ctx, coordStr, textMaxW), textLeft, curY);
+    curY += bodyLineH + gapTiny * 0.6;
+
+    // Baris 5: Tanggal & Jam format AM/PM GMT
+    const timeStr = formatGpsMapTimestamp(wm.time || new Date());
+    ctx.fillText(truncateSingleLine(ctx, timeStr, textMaxW), textLeft, curY);
+    curY += bodyLineH + gapTiny * 0.6;
+
+    // Baris 6: Note : Captured by GPS Map Camera
+    const noteBody = (wm.note && String(wm.note).trim()) ? String(wm.note).trim() : 'Captured by GPS Map Camera';
+    if (curY + bodyLineH <= cardRect.y + cardRect.h - 2.0 * scale) {
+      ctx.fillText(truncateSingleLine(ctx, `Note : ${noteBody}`, textMaxW), textLeft, curY);
+    }
+    ctx.restore();
+  }
+
   function computeTargetDimensions(aspect, longSide = 1600) {
-    const safeAspect = Number(aspect) > 0.2 ? Number(aspect) : 1.5;
+    const safeAspect = Number(aspect) > 0.2 ? Number(aspect) : (16 / 9);
     if (safeAspect >= 1) {
       return { w: longSide, h: Math.round(longSide / safeAspect) };
     }
     return { w: Math.round(longSide * safeAspect), h: longSide };
   }
 
-  function drawCenteredCroppedImage(ctx, img, targetW, targetH) {
-    const srcW = img.naturalWidth || img.width;
-    const srcH = img.naturalHeight || img.height;
+  function drawCenteredCroppedImage(ctx, source, targetW, targetH) {
+    const srcW = source.videoWidth || source.naturalWidth || source.width;
+    const srcH = source.videoHeight || source.naturalHeight || source.height;
+    if (!srcW || !srcH) return;
     const targetRatio = targetW / targetH;
     const srcRatio = srcW / srcH;
 
@@ -168,79 +720,52 @@
       sh = Math.round(srcW / targetRatio);
       sy = Math.round((srcH - sh) / 2);
     }
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetW, targetH);
   }
 
-  function drawGpsWatermark(ctx, targetW, targetH, wm) {
-    if (!wm) return;
-    const pad = Math.round(targetW * 0.022);
-    const boxW = targetW - pad * 2;
-    const fontScale = Math.max(14, Math.round(targetW * 0.021));
-    const smallScale = Math.max(12, Math.round(targetW * 0.017));
+  /**
+   * Putar sumber gambar/video berdasarkan `rotationDeg` (0/90/180/270) lalu potong presisi
+   * sesuai rasio frame (mis. 16:9 atau 9:16), sebelum menempelkan stampel GPS tegak lurus.
+   */
+  function drawRotatedCroppedSource(ctx, source, targetW, targetH, rotationDeg = 0, mirror = false) {
+    const rot = ((Number(rotationDeg) || 0) % 360 + 360) % 360;
+    const rawW = source.videoWidth || source.naturalWidth || source.width;
+    const rawH = source.videoHeight || source.naturalHeight || source.height;
+    if (!rawW || !rawH) return;
 
-    ctx.save();
-    ctx.font = `700 ${fontScale}px -apple-system, BlinkMacSystemFont, sans-serif`;
-    const titleText = wm.projectTitle ? String(wm.projectTitle).trim() : 'Laporan Proyek';
-    const areaText = wm.address ? String(wm.address).trim() : 'Lokasi GPS Tercatat';
-
-    const innerPad = Math.round(fontScale * 0.8);
-    const textMaxW = boxW - innerPad * 2;
-    const addrLines = wrapLines(ctx, areaText, textMaxW, 2);
-
-    const coordLine = (wm.lat != null && wm.lng != null)
-      ? `Lat ${Number(wm.lat).toFixed(6)}, Long ${Number(wm.lng).toFixed(6)}${wm.accuracy ? ` (±${Math.round(wm.accuracy)}m)` : ''}`
-      : 'Koordinat GPS aktif';
-    const timeLine = formatStampDateTime(wm.time || new Date());
-
-    const lineGap = Math.round(fontScale * 0.35);
-    const totalTextHeight =
-      fontScale +
-      lineGap +
-      addrLines.length * (smallScale + lineGap) +
-      (smallScale + lineGap) * 2 +
-      (wm.slotLabel ? (smallScale + lineGap) : 0);
-
-    const boxH = innerPad * 2 + totalTextHeight;
-    const boxY = targetH - pad - boxH;
-
-    drawRoundedRect(ctx, pad, boxY, boxW, boxH, Math.round(fontScale * 0.65));
-    ctx.fillStyle = 'rgba(11, 22, 39, 0.72)';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.stroke();
-
-    let curY = boxY + innerPad + fontScale * 0.85;
-    ctx.fillStyle = '#FACC15';
-    ctx.font = `700 ${fontScale}px -apple-system, BlinkMacSystemFont, sans-serif`;
-    const headLines = wrapLines(ctx, titleText, textMaxW, 1);
-    ctx.fillText(headLines[0] || titleText, pad + innerPad, curY);
-    curY += lineGap + smallScale;
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `500 ${smallScale}px -apple-system, BlinkMacSystemFont, sans-serif`;
-    for (const line of addrLines) {
-      ctx.fillText(line, pad + innerPad, curY);
-      curY += smallScale + lineGap;
+    if (rot === 0 && !mirror) {
+      drawCenteredCroppedImage(ctx, source, targetW, targetH);
+      return;
     }
 
-    ctx.fillStyle = '#CBD5E1';
-    ctx.fillText(coordLine, pad + innerPad, curY);
-    curY += smallScale + lineGap;
-    ctx.fillText(timeLine, pad + innerPad, curY);
-    if (wm.slotLabel) {
-      curY += smallScale + lineGap;
-      ctx.fillStyle = '#93C5FD';
-      const slotLines = wrapLines(ctx, String(wm.slotLabel), textMaxW, 1);
-      ctx.fillText(slotLines[0] || String(wm.slotLabel), pad + innerPad, curY);
-    }
-    ctx.restore();
+    const swap = rot === 90 || rot === 270;
+    const tmp = document.createElement('canvas');
+    tmp.width = swap ? rawH : rawW;
+    tmp.height = swap ? rawW : rawH;
+    const tctx = tmp.getContext('2d');
+    tctx.translate(tmp.width / 2, tmp.height / 2);
+    if (rot !== 0) tctx.rotate((rot * Math.PI) / 180);
+    if (mirror) tctx.scale(-1, 1);
+    tctx.drawImage(source, -rawW / 2, -rawH / 2, rawW, rawH);
+
+    drawCenteredCroppedImage(ctx, tmp, targetW, targetH);
   }
 
-  async function encodeProcessedSlotPhoto(file, aspect, options = {}) {
-    const { withGps = true, wm = null } = options;
-    const { img } = await loadImageFromFile(file);
-    const dims = computeTargetDimensions(aspect, 1600);
+  async function encodeProcessedCanvasOrImage(source, aspect = 16 / 9, options = {}) {
+    const {
+      withGps = true,
+      wm = null,
+      rotationDeg = 0,
+      mirror = false,
+      mapTileImg = null,
+      longSide = 1600,
+    } = options;
+
+    const dims = computeTargetDimensions(aspect, longSide);
+    let tile = mapTileImg;
+    if (withGps && wm && !tile && wm.lat != null && wm.lng != null) {
+      tile = await fetchSatelliteMapTile(wm.lat, wm.lng, 2200);
+    }
 
     const canvas = document.createElement('canvas');
     canvas.width = dims.w;
@@ -248,12 +773,12 @@
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#0F172A';
     ctx.fillRect(0, 0, dims.w, dims.h);
-    drawCenteredCroppedImage(ctx, img, dims.w, dims.h);
+    drawRotatedCroppedSource(ctx, source, dims.w, dims.h, rotationDeg, mirror);
     if (withGps && wm) {
-      drawGpsWatermark(ctx, dims.w, dims.h, wm);
+      drawGpsMapStamp(ctx, dims.w, dims.h, wm, tile);
     }
 
-    const hdDataUrl = canvas.toDataURL('image/jpeg', 0.86);
+    const hdDataUrl = canvas.toDataURL('image/jpeg', 0.88);
     const hdBase64 = hdDataUrl.split(',')[1] || '';
 
     const tScale = Math.min(1, 220 / Math.max(dims.w, dims.h));
@@ -264,11 +789,18 @@
     const thumbBase64 = (tCanvas.toDataURL('image/jpeg', 0.44).split(',')[1]) || '';
 
     return {
+      width: dims.w,
+      height: dims.h,
       hdDataUrl,
       hdBase64,
       thumbBase64,
       byteLength: Math.round((hdBase64.length * 3) / 4),
     };
+  }
+
+  async function encodeProcessedSlotPhoto(file, aspect = 16 / 9, options = {}) {
+    const { img } = await loadImageFromFile(file);
+    return encodeProcessedCanvasOrImage(img, aspect, options);
   }
 
   async function encodeThumbnailFromDataUrl(dataUrl) {
@@ -334,10 +866,20 @@
   global.SitePhoto = {
     getCurrentGpsPosition,
     reverseGeocodeAddress,
+    fetchSatelliteMapTile,
+    parseGpsAddress,
+    formatGpsMapTimestamp,
+    formatStampDateTime,
+    latLngToTile,
+    computeStampMetrics,
+    drawGpsMapStamp,
+    drawRotatedCroppedSource,
+    loadImageFromFile,
+    loadImageFromDataUrl,
+    encodeProcessedCanvasOrImage,
     encodeProcessedSlotPhoto,
     encodeThumbnailFromDataUrl,
     encodeSignatureFromCanvasOrFile,
     encodeAvatarFile,
-    formatStampDateTime,
   };
 })(window);

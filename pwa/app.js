@@ -177,15 +177,70 @@
     }).length;
   }
 
-  async function pickAndSavePhoto({ scope, slotId, aspect, label, projectTitle, targetMetaMap, onDone, withGps }) {
+  async function saveCapturedPhotoResult({ scope, slotId, targetMetaMap, onDone, withGps, out, gps, address, captureTime }) {
+    const fileName = `${slotId}.jpg`;
+    const mKey = photoManifestKey(scope, fileName);
+    const ts = captureTime instanceof Date ? captureTime : new Date();
+
+    client.recordUndoCheckpoint();
+    client.workspace.photos[mKey] = {
+      scope,
+      fileName,
+      slotId,
+      hdDataUrl: out.hdDataUrl,
+      thumbBase64: out.thumbBase64,
+      driveId: '',
+      fp: `${out.byteLength}_${Date.now()}`,
+      updatedAt: toLocalIsoString(ts),
+      deleted: false,
+    };
+
+    if (targetMetaMap) {
+      targetMetaMap[slotId] = {
+        hasGps: Boolean(withGps && gps),
+        ...(gps ? { lat: gps.lat, lng: gps.lng, accuracy: gps.accuracy } : {}),
+        ...(address ? { address } : {}),
+        time: toLocalIsoString(ts),
+      };
+    }
+
+    await client.saveUserWorkspaceToIdb();
+    state.busyMsg = '';
+    if (onDone) onDone();
+    showToast('Foto tersimpan! Menyinkronkan ke Cloud...');
+    scheduleCloudAutoSave();
+  }
+
+  async function pickAndSavePhoto({ scope, slotId, aspect = 16 / 9, initialRotation = 0, label, projectTitle, targetMetaMap, onDone, withGps }) {
     const input = withGps ? cameraInput : galleryInput;
     input.value = '';
     input.onchange = async () => {
       const file = input.files && input.files[0];
       if (!file) return;
-      state.busyMsg = withGps ? 'Mengambil GPS & memproses watermark foto...' : 'Memproses & mengecilkan foto...';
+      state.busyMsg = 'Membuka pratinjau rotasi & GPS Map Camera...';
       render();
       try {
+        const { img } = await global.SitePhoto.loadImageFromFile(file);
+        state.busyMsg = '';
+        render();
+        if (global.SiteCamera && global.SiteCamera.openPhotoReviewModal) {
+          global.SiteCamera.openPhotoReviewModal({
+            modalRoot,
+            sourceCanvasOrImg: img,
+            slotLabel: label,
+            projectTitle,
+            withGps,
+            initialAspect: 16 / 9,
+            initialRotation,
+            captureTime: new Date(),
+            onConfirm: async ({ out, gps, address, captureTime }) => {
+              await saveCapturedPhotoResult({
+                scope, slotId, targetMetaMap, onDone, withGps, out, gps, address, captureTime,
+              });
+            },
+          });
+          return;
+        }
         const captureTime = new Date();
         let gps = null;
         let addr = '';
@@ -195,45 +250,17 @@
         }
         const wm = withGps ? {
           projectTitle,
+          fallbackArea: projectTitle,
           slotLabel: label,
           lat: gps ? gps.lat : null,
           lng: gps ? gps.lng : null,
           accuracy: gps ? gps.accuracy : null,
-          address: addr || (gps ? 'Koordinat GPS Tercatat' : 'GPS tidak aktif di browser (izin lokasi)'),
+          address: addr,
           time: captureTime,
+          note: 'Captured by GPS Map Camera',
         } : null;
-
-        const out = await encodeProcessedSlotPhoto(file, aspect, { withGps, wm });
-        const fileName = `${slotId}.jpg`;
-        const mKey = photoManifestKey(scope, fileName);
-
-        client.recordUndoCheckpoint();
-        client.workspace.photos[mKey] = {
-          scope,
-          fileName,
-          slotId,
-          hdDataUrl: out.hdDataUrl,
-          thumbBase64: out.thumbBase64,
-          driveId: '',
-          fp: `${out.byteLength}_${Date.now()}`,
-          updatedAt: toLocalIsoString(captureTime),
-          deleted: false,
-        };
-
-        if (targetMetaMap) {
-          targetMetaMap[slotId] = {
-            hasGps: Boolean(withGps && gps),
-            ...(gps ? { lat: gps.lat, lng: gps.lng, accuracy: gps.accuracy } : {}),
-            ...(addr ? { address: addr } : {}),
-            time: toLocalIsoString(captureTime),
-          };
-        }
-
-        await client.saveUserWorkspaceToIdb();
-        state.busyMsg = '';
-        if (onDone) onDone();
-        showToast('Foto tersimpan! Menyinkronkan ke Cloud...');
-        scheduleCloudAutoSave();
+        const out = await encodeProcessedSlotPhoto(file, aspect || 16 / 9, { withGps, wm, rotationDeg: initialRotation });
+        await saveCapturedPhotoResult({ scope, slotId, targetMetaMap, onDone, withGps, out, gps, address: addr, captureTime });
       } catch (e) {
         state.busyMsg = '';
         render();
@@ -243,7 +270,7 @@
     input.click();
   }
 
-  function openPhotoActionModal({ scope, slotId, aspect, label, projectTitle, targetMetaMap, allowGallery = true, onChanged }) {
+  function openPhotoActionModal({ scope, slotId, aspect = 16 / 9, label, projectTitle, targetMetaMap, allowGallery = true, onChanged }) {
     const entry = getPhotoEntry(scope, slotId);
     const src = photoSrc(entry);
     const meta = targetMetaMap && targetMetaMap[slotId];
@@ -258,8 +285,9 @@
           ${src ? `<img class="modal-preview-img" src="${src}" alt="Preview" />` : `<div class="muted">Belum ada foto pada slot ini.</div>`}
           ${meta && meta.hasGps ? `<div class="muted">📍 GPS: ${Number(meta.lat).toFixed(5)}, ${Number(meta.lng).toFixed(5)} ${meta.address ? `• ${esc(meta.address)}` : ''}</div>` : ''}
           <div class="stack">
-            <button id="m-gps" class="btn btn-primary btn-block">📷 Foto dengan GPS (Kamera iPhone)</button>
-            ${allowGallery ? `<button id="m-gal" class="btn btn-outline btn-block">🖼️ Ambil dari Galeri / Dokumen (Tanpa GPS)</button>` : `<div class="muted">Pemilihan galeri dinonaktifkan di Pengaturan Proyek (wajib Kamera GPS).</div>`}
+            <button id="m-gps-live" class="btn btn-primary btn-block">📷 Kamera GPS 16:9 (Bisa Rotasi Layar)</button>
+            <button id="m-gps-native" class="btn btn-soft btn-block">📸 Kamera Bawaan iPhone + Stampel GPS</button>
+            ${allowGallery ? `<button id="m-gal" class="btn btn-outline btn-block">🖼️ Ambil dari Galeri (Tanpa GPS • Bisa Putar)</button>` : `<div class="muted">Pemilihan galeri dinonaktifkan di Pengaturan Proyek (wajib Kamera GPS).</div>`}
             ${entry && src ? `<a href="${src}" download="${esc(slotId)}.jpg" class="btn btn-soft btn-block" style="text-decoration:none">💾 Simpan Foto Ini ke HP</a>` : ''}
             ${entry && entry.driveId && !entry.hdDataUrl ? `<button id="m-hd" class="btn btn-outline btn-block">☁️ Muat Resolusi HD dari Drive</button>` : ''}
             ${entry ? `<button id="m-del" class="btn btn-danger btn-block">🗑️ Hapus Foto Ini</button>` : ''}
@@ -268,15 +296,47 @@
       </div>`;
 
     modalRoot.querySelector('#m-x').onclick = closeModal;
-    modalRoot.querySelector('#m-gps').onclick = () => {
+    modalRoot.querySelector('#m-gps-live').onclick = () => {
       closeModal();
-      pickAndSavePhoto({ scope, slotId, aspect, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: true });
+      if (global.SiteCamera && global.SiteCamera.openLiveCamera) {
+        global.SiteCamera.openLiveCamera({
+          modalRoot,
+          slotLabel: label,
+          projectTitle,
+          withGps: true,
+          initialAspect: 16 / 9,
+          onCaptured: async ({ out, gps, address, captureTime }) => {
+            await saveCapturedPhotoResult({
+              scope, slotId, targetMetaMap, onDone: onChanged, withGps: true, out, gps, address, captureTime,
+            });
+          },
+          onFallbackFile: ({ aspect: fbAspect, rotationDeg: fbRot } = {}) => {
+            pickAndSavePhoto({
+              scope,
+              slotId,
+              aspect: fbAspect || 16 / 9,
+              initialRotation: fbRot || 0,
+              label,
+              projectTitle,
+              targetMetaMap,
+              onDone: onChanged,
+              withGps: true,
+            });
+          },
+        });
+      } else {
+        pickAndSavePhoto({ scope, slotId, aspect: 16 / 9, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: true });
+      }
+    };
+    modalRoot.querySelector('#m-gps-native').onclick = () => {
+      closeModal();
+      pickAndSavePhoto({ scope, slotId, aspect: 16 / 9, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: true });
     };
     const galBtn = modalRoot.querySelector('#m-gal');
     if (galBtn) {
       galBtn.onclick = () => {
         closeModal();
-        pickAndSavePhoto({ scope, slotId, aspect, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: false });
+        pickAndSavePhoto({ scope, slotId, aspect: 16 / 9, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: false });
       };
     }
     const hdBtn = modalRoot.querySelector('#m-hd');
@@ -715,9 +775,8 @@
           </div>
           <div class="row-wrap">
             <button id="btn-rooms" class="btn btn-ghost-white btn-sm">🚪 Kelola Ruang</button>
-            <button id="btn-quick-ttd" class="btn btn-ghost-white btn-sm">✍️ TTD &amp; Pengaturan</button>
-            <button id="btn-exp-pdf" class="btn btn-amber btn-sm">📄 Cetak PDF</button>
-            <button id="btn-exp-xls" class="btn btn-ghost-white btn-sm">📊 Excel</button>
+            <button id="btn-exp-revit" class="btn btn-amber btn-sm" style="flex:1">📥 Ekspor Excel / PDF</button>
+            <button id="btn-quick-ttd" class="btn btn-ghost-white btn-sm">✍️ TTD</button>
           </div>
           <div class="row">
             <button id="btn-send-day" class="btn btn-success btn-sm" style="flex:1">📤 Kirim ${HARI_NAMA[dIdx]}</button>
@@ -894,8 +953,17 @@
     bindBackAndSync('dashboard', true);
     rootEl.querySelector('#btn-rooms').onclick = () => global.SiteModals.openRoomsManagerModal({ modalRoot, client, onSaved: () => { scheduleCloudAutoSave(); render(); }, onToast: showToast });
     rootEl.querySelector('#btn-quick-ttd').onclick = () => { state.revitTab = 'settings'; render(); };
-    rootEl.querySelector('#btn-exp-pdf').onclick = () => global.SiteExport.exportRevitalisasi(client, activeRevitSlotsForDay, { dayIndex: dIdx, format: 'pdf' });
-    rootEl.querySelector('#btn-exp-xls').onclick = () => global.SiteExport.exportRevitalisasi(client, activeRevitSlotsForDay, { dayIndex: null, format: 'xls' });
+    rootEl.querySelector('#btn-exp-revit').onclick = () => global.SiteExport.openExportModal({
+      modalRoot,
+      title: `Revitalisasi — ${rev.school} (Minggu ${rev.minggu})`,
+      showDayOption: true,
+      dayLabel: `${HARI_NAMA[dIdx]} (H${dIdx + 1})`,
+      onRun: ({ format, scopeMode }) => global.SiteExport.exportRevitalisasi(client, activeRevitSlotsForDay, {
+        dayIndex: scopeMode === 'day' ? dIdx : null,
+        format,
+        modalRoot,
+      }),
+    });
 
     rootEl.querySelectorAll('[data-period-key]').forEach((b) => {
       b.onclick = () => {
@@ -1217,8 +1285,7 @@
             <div class="stat-box"><div class="stat-label">Komulatif</div><div class="stat-val">${totalSdIni.toFixed(2)}%</div></div>
           </div>
           <div class="row-wrap">
-            <button id="btn-reh-pdf" class="btn btn-amber btn-sm">📄 Cetak PDF</button>
-            <button id="btn-reh-xls" class="btn btn-ghost-white btn-sm">📊 Excel</button>
+            <button id="btn-reh-exp" class="btn btn-amber btn-sm">📥 Ekspor Excel / PDF</button>
             <button id="btn-send-rehab" class="btn btn-success btn-sm">📤 Kirim ${state.rehabTab === 'progres' ? 'Progres 0/50/100' : HARI_NAMA[dIdx]}</button>
             <button id="btn-send-rehab-week" class="btn btn-ghost-white btn-sm">📤 Kirim 1 Minggu</button>
           </div>
@@ -1345,8 +1412,17 @@
       </div>`;
 
     bindBackAndSync('dashboard', true);
-    rootEl.querySelector('#btn-reh-pdf').onclick = () => global.SiteExport.exportRehab(client, { dayIndex: dIdx, format: 'pdf' });
-    rootEl.querySelector('#btn-reh-xls').onclick = () => global.SiteExport.exportRehab(client, { dayIndex: null, format: 'xls' });
+    rootEl.querySelector('#btn-reh-exp').onclick = () => global.SiteExport.openExportModal({
+      modalRoot,
+      title: `Rehabilitasi — Minggu ${reh.minggu}`,
+      showDayOption: true,
+      dayLabel: `${HARI_NAMA[dIdx]} (H${dIdx + 1})`,
+      onRun: ({ format, scopeMode }) => global.SiteExport.exportRehab(client, {
+        dayIndex: scopeMode === 'day' ? dIdx : null,
+        format,
+        modalRoot,
+      }),
+    });
     rootEl.querySelectorAll('[data-period-key]').forEach((b) => {
       b.onclick = () => { client.switchRehabWeek(Number(b.getAttribute('data-period-week') || 1), b.getAttribute('data-period-key')); scheduleCloudAutoSave(); render(); };
     });
@@ -1526,8 +1602,7 @@
         <div class="card stack">
           ${renderPeriodSwitcherHtml('daily_doc', 'Arsip Tanggal Dokumentasi Harian')}
           <div class="row-wrap">
-            <button id="btn-dd-pdf" class="btn btn-amber btn-sm">📄 Cetak PDF</button>
-            <button id="btn-dd-xls" class="btn btn-outline btn-sm">📊 Excel</button>
+            <button id="btn-dd-exp" class="btn btn-amber btn-sm">📥 Ekspor Excel / PDF</button>
             <button id="btn-send-dd" class="btn btn-success btn-sm">📤 Kirim ke Admin</button>
             <button id="btn-reset-dd" class="btn btn-danger btn-sm">♻️ Reset</button>
           </div>
@@ -1573,8 +1648,12 @@
       </div>`;
 
     bindBackAndSync('dashboard', true);
-    rootEl.querySelector('#btn-dd-pdf').onclick = () => global.SiteExport.exportDailyDoc(client, { format: 'pdf' });
-    rootEl.querySelector('#btn-dd-xls').onclick = () => global.SiteExport.exportDailyDoc(client, { format: 'xls' });
+    rootEl.querySelector('#btn-dd-exp').onclick = () => global.SiteExport.openExportModal({
+      modalRoot,
+      title: `Dokumentasi Harian — ${formatDisplayDateId(dd.tanggal)}`,
+      showDayOption: false,
+      onRun: ({ format }) => global.SiteExport.exportDailyDoc(client, { format, modalRoot }),
+    });
     rootEl.querySelectorAll('[data-period-key]').forEach((b) => {
       b.onclick = () => { client.switchDailyDocDate(b.getAttribute('data-period-key')); scheduleCloudAutoSave(); render(); };
     });
@@ -1639,8 +1718,7 @@
         <div class="card stack">
           ${renderPeriodSwitcherHtml('p050100', 'Arsip Tanggal Dokumentasi 0% 50% 100%')}
           <div class="row-wrap">
-            <button id="btn-p0-pdf" class="btn btn-amber btn-sm">📄 Cetak PDF</button>
-            <button id="btn-p0-xls" class="btn btn-outline btn-sm">📊 Excel</button>
+            <button id="btn-p0-exp" class="btn btn-amber btn-sm">📥 Ekspor Excel / PDF</button>
             <button id="btn-send-p0" class="btn btn-success btn-sm">📤 Kirim ke Admin</button>
             <button id="btn-reset-p0" class="btn btn-danger btn-sm">♻️ Reset</button>
           </div>
@@ -1698,8 +1776,12 @@
       </div>`;
 
     bindBackAndSync('dashboard', true);
-    rootEl.querySelector('#btn-p0-pdf').onclick = () => global.SiteExport.exportP050100(client, { format: 'pdf' });
-    rootEl.querySelector('#btn-p0-xls').onclick = () => global.SiteExport.exportP050100(client, { format: 'xls' });
+    rootEl.querySelector('#btn-p0-exp').onclick = () => global.SiteExport.openExportModal({
+      modalRoot,
+      title: `Dokumentasi 0% 50% 100% — ${formatDisplayDateId(p0.tanggal)}`,
+      showDayOption: false,
+      onRun: ({ format }) => global.SiteExport.exportP050100(client, { format, modalRoot }),
+    });
     rootEl.querySelectorAll('[data-period-key]').forEach((b) => { b.onclick = () => { client.switchP050Date(b.getAttribute('data-period-key')); scheduleCloudAutoSave(); render(); }; });
     rootEl.querySelector('#p0-tgl').onchange = (e) => { if (e.target.value) { client.switchP050Date(e.target.value); scheduleCloudAutoSave(); render(); } };
     rootEl.querySelector('#p0-lok').onchange = (e) => { p0.lokasi = e.target.value; scheduleCloudAutoSave({ checkpoint: true }); };
@@ -1775,8 +1857,7 @@
         ${renderToastAndBusyHtml()}
         <div class="card stack">
           <div class="row-wrap">
-            <button id="cp-pdf" class="btn btn-amber btn-sm">📄 Cetak PDF</button>
-            <button id="cp-xls" class="btn btn-outline btn-sm">📊 Excel</button>
+            <button id="cp-exp" class="btn btn-amber btn-sm">📥 Ekspor Excel / PDF</button>
             <button id="cp-send" class="btn btn-success btn-sm">📤 Kirim ke Admin</button>
           </div>
           <div class="row">
@@ -1839,8 +1920,12 @@
       </div>`;
 
     bindBackAndSync('dashboard', true);
-    rootEl.querySelector('#cp-pdf').onclick = () => global.SiteExport.exportCustomFree(client, cp, { format: 'pdf' });
-    rootEl.querySelector('#cp-xls').onclick = () => global.SiteExport.exportCustomFree(client, cp, { format: 'xls' });
+    rootEl.querySelector('#cp-exp').onclick = () => global.SiteExport.openExportModal({
+      modalRoot,
+      title: `Program Custom — ${cp.name}`,
+      showDayOption: false,
+      onRun: ({ format }) => global.SiteExport.exportCustomFree(client, cp, { format, modalRoot }),
+    });
     rootEl.querySelector('#cp-leader').onchange = (e) => { d.leaderName = e.target.value; scheduleCloudAutoSave(); };
     rootEl.querySelector('#cp-sup').onchange = (e) => { d.supervisorName = e.target.value; scheduleCloudAutoSave(); };
     rootEl.querySelector('#cp-notes').onchange = (e) => { d.notes = e.target.value; scheduleCloudAutoSave(); };

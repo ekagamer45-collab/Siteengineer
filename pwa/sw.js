@@ -1,10 +1,11 @@
-const CACHE_NAME = 'sitereport-pwa-v2';
+const CACHE_NAME = 'sitereport-pwa-v3';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './api.js',
   './photo.js',
+  './camera.js',
   './export.js',
   './modals.js',
   './admin.js',
