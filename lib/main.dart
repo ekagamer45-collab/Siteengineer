@@ -9,6 +9,7 @@ import 'history_controls.dart';
 import 'login_screen.dart';
 import 'models.dart';
 import 'notification_service.dart';
+import 'period_switcher_bar.dart';
 import 'rooms_screen.dart';
 import 'send_report_ui.dart';
 import 'signature_dialog.dart';
@@ -44,19 +45,112 @@ class _RootRouter extends StatefulWidget {
   State<_RootRouter> createState() => _RootRouterState();
 }
 
-class _RootRouterState extends State<_RootRouter> {
-  void _logout() {
-    store.logout();
+class _RootRouterState extends State<_RootRouter> with WidgetsBindingObserver {
+  String? _lastObservedUserId;
+  bool _kickedDialogOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _lastObservedUserId = store.currentUser?.id;
+    store.addListener(_onStoreChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _maybeShowSessionKickedDialog();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    store.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+
+  void _onStoreChanged() {
+    if (!mounted) return;
+    final nextId = store.currentUser?.id;
+    final loggedOut = _lastObservedUserId != null && nextId == null;
+    _lastObservedUserId = nextId;
+    if (loggedOut) {
+      Navigator.maybeOf(context)?.popUntil((route) => route.isFirst);
+      setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _maybeShowSessionKickedDialog();
+      });
+    } else if (_kickedDialogOpen && nextId != null) {
+      _kickedDialogOpen = false;
+    }
+  }
+
+  void _maybeShowSessionKickedDialog() {
+    if (!mounted || _kickedDialogOpen || store.currentUser != null) return;
+    final msg = store.consumeSessionKickedMessage();
+    if (msg == null || msg.trim().isEmpty) return;
+    _kickedDialogOpen = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(
+          Icons.phonelink_erase_rounded,
+          color: Color(0xFFB45309),
+          size: 36,
+        ),
+        title: const Text('Akun Dipakai di Perangkat Lain'),
+        content: Text(msg),
+        actions: [
+          FilledButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('Mengerti'),
+          ),
+        ],
+      ),
+    ).whenComplete(() {
+      _kickedDialogOpen = false;
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      store.onAppLifecycleChanged(isPaused: true);
+    } else if (state == AppLifecycleState.resumed) {
+      store.onAppLifecycleChanged(isPaused: false);
+    }
+  }
+
+  Future<void> _logout() async {
+    try {
+      await store.logout();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal logout: $e')),
+        );
+      }
+    }
+    if (!mounted) return;
+    _lastObservedUserId = store.currentUser?.id;
     setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
     final user = store.currentUser;
+    _lastObservedUserId = user?.id;
     if (user == null) {
       return LoginScreen(
         store: store,
-        onLoggedIn: () => setState(() {}),
+        onLoggedIn: () {
+          _lastObservedUserId = store.currentUser?.id;
+          setState(() {});
+        },
       );
     }
 
@@ -282,6 +376,8 @@ Future<void> showDownloadOptionsSheet(
     title: scopeLabel,
     subtitle: store.project.school,
     photoCount: photoCount,
+    pageOptions: buildRevitalisasiPageOptions(store: store),
+    initialPageIndex: singleDayIndex != null ? singleDayIndex + 1 : 0,
     folderContext: ExportFolderContext(
       programName: 'Revitalisasi',
       weekNumber: store.project.minggu,
@@ -315,7 +411,12 @@ class HomeScreen extends StatelessWidget {
         final p = store.project;
         return Scaffold(
           appBar: AppBar(
-            title: Text('Revitalisasi – Minggu ${p.minggu}'),
+            titleSpacing: 0,
+            title: Text(
+              'Revitalisasi – Minggu ${p.minggu}',
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold),
+            ),
             actions: [
               HistoryActionButtons(store: store),
               IconButton(
@@ -324,12 +425,18 @@ class HomeScreen extends StatelessWidget {
                 onPressed: () => _syncRevitToCloud(context),
               ),
               PopupMenuButton<String>(
-                tooltip: 'Backup, Restore & Reset',
-                icon: const Icon(Icons.archive_outlined),
+                tooltip: 'Menu Proyek',
+                icon: const Icon(Icons.more_vert_rounded),
                 onSelected: (v) {
-                  if (v == 'backup') exportBackup(context);
-                  if (v == 'restore') restoreBackup(context);
-                  if (v == 'reset') {
+                  if (v == 'rooms') {
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const RoomsScreen()));
+                  } else if (v == 'settings') {
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+                  } else if (v == 'backup') {
+                    exportBackup(context);
+                  } else if (v == 'restore') {
+                    restoreBackup(context);
+                  } else if (v == 'reset') {
                     showResetTemplateDialog(
                       context,
                       store,
@@ -338,6 +445,23 @@ class HomeScreen extends StatelessWidget {
                   }
                 },
                 itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'rooms',
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.meeting_room_outlined),
+                      title: Text('Kelola Ruang & Dokumentasi'),
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'settings',
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.settings),
+                      title: Text('Pengaturan Proyek'),
+                    ),
+                  ),
+                  PopupMenuDivider(),
                   PopupMenuItem(
                     value: 'backup',
                     child: ListTile(
@@ -365,21 +489,106 @@ class HomeScreen extends StatelessWidget {
                   ),
                 ],
               ),
-              IconButton(
-                tooltip: 'Kelola Ruang & Dokumentasi',
-                icon: const Icon(Icons.meeting_room_outlined),
-                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RoomsScreen())),
-              ),
-              IconButton(
-                tooltip: 'Pengaturan proyek',
-                icon: const Icon(Icons.settings),
-                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
-              ),
             ],
           ),
           body: ListView(
             padding: const EdgeInsets.all(14),
             children: [
+              if (store.activeEditingSubmission != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.amber.shade400),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.rate_review_rounded,
+                          color: Colors.amber.shade900, size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Mode Periksa Admin • ${store.activeEditingSubmission!.displayName} (@${store.activeEditingSubmission!.username})',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.amber.shade900,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: 'Perbaiki & Muat Ulang Foto Asli',
+                        onPressed: () async {
+                          final sub = store.activeEditingSubmission;
+                          if (sub == null) return;
+                          String statusMsg = 'Memperbaiki foto dari Drive...';
+                          StateSetter? dlgSet;
+                          bool dlgOpen = true;
+                          showDialog<void>(
+                            context: context,
+                            barrierDismissible: false,
+                            builder: (_) => StatefulBuilder(
+                              builder: (_, setDlg) {
+                                dlgSet = setDlg;
+                                return AlertDialog(
+                                  content: Row(
+                                    children: [
+                                      const CircularProgressIndicator(),
+                                      const SizedBox(width: 16),
+                                      Expanded(child: Text(statusMsg)),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ).then((_) => dlgOpen = false);
+                          final res = await store.repairSubmissionPhotos(
+                            sub,
+                            onProgress: (m) {
+                              statusMsg = m;
+                              if (dlgOpen && dlgSet != null) {
+                                try {
+                                  dlgSet!(() {});
+                                } catch (_) {}
+                              }
+                            },
+                          );
+                          if (context.mounted &&
+                              dlgOpen &&
+                              Navigator.of(context, rootNavigator: true)
+                                  .canPop()) {
+                            Navigator.of(context, rootNavigator: true).pop();
+                          }
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(res.message),
+                                backgroundColor: res.ok
+                                    ? Colors.green.shade700
+                                    : Colors.red.shade700,
+                              ),
+                            );
+                          }
+                        },
+                        icon: Icon(Icons.build_circle_outlined,
+                            color: Colors.orange.shade900),
+                      ),
+                      FilledButton.tonal(
+                        onPressed: () => _syncRevitToCloud(
+                          context,
+                          dayIndex: store.dayIndexFromSubmission(
+                              store.activeEditingSubmission!),
+                        ),
+                        child: const Text('Simpan Revisi',
+                            style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                ),
               if (store.templateIssues.isNotEmpty)
                 Container(
                   width: double.infinity,
@@ -412,10 +621,10 @@ class HomeScreen extends StatelessWidget {
                   var totalFotos = 0;
                   var totalSlots = 0;
                   for (var idx = 0; idx < 7; idx++) {
-                    final sh = store.cfg.sheets[idx];
-                    totalFotos += store.photoCount(sh);
-                    totalSlots += sh.slots.length;
-                    if (store.dayWarnings(idx).isEmpty) completeDays++;
+                    final sum = store.daySummary(idx);
+                    totalFotos += sum.foto;
+                    totalSlots += sum.slotTotal;
+                    if (sum.warnings.isEmpty) completeDays++;
                   }
                   return Card(
                     color: const Color(0xFF0B3C7D),
@@ -512,6 +721,38 @@ class HomeScreen extends StatelessWidget {
                   );
                 },
               ),
+              PeriodSwitcherBar(
+                title: 'Periode Minggu Revitalisasi (Tersimpan Otomatis)',
+                activeLabel:
+                    'Minggu ${p.minggu} • ${formatWeekRangeId(p.mulai)}',
+                accentColor: const Color(0xFF0B3C7D),
+                savedPeriods: [
+                  for (final item in store.getSavedRevitWeeks())
+                    SavedPeriodOption(
+                      date: item.date,
+                      label:
+                          'M${item.week} (${item.date.day}/${item.date.month})',
+                      photoCount: item.photoCount,
+                      isCurrent: item.isCurrent,
+                    ),
+                ],
+                onPrev: () => store.switchProjectToDate(
+                    p.mulai.subtract(const Duration(days: 7))),
+                onNext: () => store
+                    .switchProjectToDate(p.mulai.add(const Duration(days: 7))),
+                onPickDate: () async {
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: p.mulai,
+                    firstDate: DateTime(2024),
+                    lastDate: DateTime(2035),
+                  );
+                  if (picked != null) {
+                    store.switchProjectToDate(picked);
+                  }
+                },
+                onSelectSaved: store.switchProjectToDate,
+              ),
               const SizedBox(height: 12),
 
               const Padding(
@@ -527,8 +768,9 @@ class HomeScreen extends StatelessWidget {
                   builder: (_) {
                     final sh = store.cfg.sheets[i];
                     final d = p.days[i];
-                    final foto = store.photoCount(sh);
-                    final warnings = store.dayWarnings(i);
+                    final sum = store.daySummary(i);
+                    final foto = sum.foto;
+                    final warnings = sum.warnings;
                     final isComplete = warnings.isEmpty;
                     final workers = d.workers.fold<int>(0, (s, w) => s + w.count);
                     final dt = p.dateOf(i);
@@ -681,19 +923,25 @@ class SettingsScreen extends StatelessWidget {
             field('Provinsi', p.prov, (v) => p.prov = v),
             field('Ketua P2SP (tanda tangan kiri)', p.ketua, (v) => p.ketua = v),
             field('Pengawas (tanda tangan kanan)', p.pengawas, (v) => p.pengawas = v),
-            field('Minggu ke-', '${p.minggu}', (v) => p.minggu = int.tryParse(v) ?? p.minggu, number: true),
+            field('Minggu ke-', '${p.minggu}', (v) {
+              final newW = int.tryParse(v);
+              if (newW != null && newW > 0 && newW != p.minggu) {
+                store.switchProjectWeek(newW, p.mulai);
+              }
+            }, number: true),
             field('Bulan ke-', '${p.bulan}', (v) => p.bulan = int.tryParse(v) ?? p.bulan, number: true),
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Tanggal Senin minggu ini'),
-              subtitle: Text(tgl(p.mulai)),
+              subtitle: Text(
+                '${tgl(p.mulai)} · Data minggu aktif otomatis diarsipkan saat pindah tanggal',
+              ),
               trailing: const Icon(Icons.calendar_month),
               onTap: () async {
                 final d = await showDatePicker(
                     context: context, initialDate: p.mulai, firstDate: DateTime(2024), lastDate: DateTime(2035));
                 if (d != null) {
-                  p.mulai = DateTime(d.year, d.month, d.day - (d.weekday - 1)); // selalu mundur ke Senin
-                  store.changed();
+                  store.switchProjectToDate(d);
                 }
               },
             ),

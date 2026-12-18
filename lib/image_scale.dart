@@ -6,15 +6,15 @@ import 'package:image/image.dart' as img;
 /// Sisi terpanjang foto lapangan: 16:9 -> 3840 x 2160 (horizontal) atau 2160 x 3840 (vertikal).
 const int kPhotoLongSide = 3840;
 
-/// Sisi terpanjang salinan HD pendamping (3840 x 2160 piksel resolusi 4K Ultra HD).
-const int kHdLongSide = 3840;
+/// Lebar maksimum salinan ringan untuk ekspor non-HD.
+const int kHdLongSide = 1600;
 
 const double kAspectLandscape169 = 16 / 9;
 const double kAspectPortrait169 = 9 / 16;
 
 /// Ukuran piksel target foto untuk rasio [aspect] (lebar / tinggi).
 /// Rasio >= 1 (horizontal) -> sisi panjang = lebar, rasio < 1 (vertikal) -> sisi panjang = tinggi.
-({int w, int h}) photoTargetSize(double aspect, {int longSide = kHdLongSide}) {
+({int w, int h}) photoTargetSize(double aspect, {int longSide = kPhotoLongSide}) {
   final a = (aspect.isFinite && aspect > 0.05) ? aspect : kAspectLandscape169;
   if (a >= 1) {
     return (w: longSide, h: (longSide / a).round().clamp(64, longSide * 4));
@@ -79,6 +79,7 @@ const double kAspectPortrait169 = 9 / 16;
 /// (mis. setelah Undo) dan ekspor kembali memakai berkas utama.
 File hdSidecarFile(File main) {
   final p = main.path;
+  if (isHdSidecarName(p)) return main;
   final base = p.toLowerCase().endsWith('.jpg') ? p.substring(0, p.length - 4) : p;
   int len = 0;
   try {
@@ -111,11 +112,19 @@ void deleteHdSidecars(File main) {
   } catch (_) {}
 }
 
-/// Sumber foto untuk ekspor/cloud: gunakan salinan HD (1920 px) bila valid dan ukuran target <= 1920.
+/// Gunakan salinan HD/sidecar bila sudah ada dan resolusinya cukup untuk target ekspor.
 File exportSourceFor(File f, int desiredMaxWidth) {
-  if (desiredMaxWidth > kHdLongSide) return f;
+  if (isHdSidecarName(f.path)) return f;
   final sc = hdSidecarFile(f);
-  return sc.existsSync() ? sc : f;
+  if (sc.existsSync()) {
+    final dimensions = jpegDimensionsOfFile(sc);
+    if (dimensions != null &&
+        (dimensions.width >= desiredMaxWidth ||
+            (desiredMaxWidth <= 1280 && dimensions.width >= 1200))) {
+      return sc;
+    }
+  }
+  return f;
 }
 
 /// Menyesuaikan foto ke kanvas bingkai slot Excel dengan margin presisi 0.10 cm (1 mm) di sekelilingnya
@@ -128,11 +137,14 @@ img.Image fitPhotoInSlotCanvas(
   double slotWidthCm = 14.138,
   double slotHeightCm = 7.346,
 }) {
-  final canvasHeight = (canvasWidth / slotAspect).round().clamp(64, 8000);
-  final canvas = img.Image(width: canvasWidth, height: canvasHeight);
+  final outputWidth = math.min(canvasWidth, photo.width).toInt();
+  final canvasHeight = (outputWidth / slotAspect).round().clamp(64, 8000);
+  final canvas = img.Image(width: outputWidth, height: canvasHeight);
   img.fill(canvas, color: img.ColorRgb8(255, 255, 255));
 
-  final marginX = (canvasWidth * (marginCm / slotWidthCm)).round().clamp(2, canvasWidth ~/ 4);
+  final marginX = (outputWidth * (marginCm / slotWidthCm))
+      .round()
+      .clamp(0, outputWidth ~/ 4);
   final marginY = (canvasHeight * (marginCm / slotHeightCm)).round().clamp(2, canvasHeight ~/ 4);
 
   final usableW = canvasWidth - 2 * marginX;
@@ -164,12 +176,10 @@ Uint8List prepareSlotJpegForExcel(
   double slotAspect = 1.9246,
 }) {
   final d = jpegDimensions(raw);
-  if (d != null) {
-    final curAspect = d.width / d.height;
-    // Jika foto sudah persis rasio slot (~1.92) dan ukuran <= maxWidth, pertahankan bytes asli
-    if ((curAspect - slotAspect).abs() < 0.03 && d.width <= maxWidth && quality >= 85) {
-      return raw;
-    }
+  if (d != null && d.width <= maxWidth) {
+    // Foto sudah berada di bawah atau sama dengan lebar target, langsung gunakan bytes asli
+    // agar ekspor berlangsung super cepat (~2 detik) tanpa beban decode CPU.
+    return raw;
   }
   final decoded = img.decodeImage(raw);
   if (decoded == null) return raw;
@@ -198,7 +208,7 @@ img.Image resizeImageHighQuality(
     width: width,
     height: height,
     interpolation:
-        isDownscale ? img.Interpolation.average : img.Interpolation.cubic,
+        isDownscale ? img.Interpolation.linear : img.Interpolation.cubic,
   );
 }
 
@@ -225,11 +235,8 @@ Uint8List resizeJpegBytesForExport(
   int maxWidth,
   int quality,
 ) {
-  if (maxWidth >= 1920 && quality >= 92) {
-    final d = jpegDimensions(raw);
-    // Foto asli 3840 px tetap harus diperkecil; hanya lewati bila sudah <= batas lebar.
-    if (d == null || d.width <= maxWidth) return raw;
-  }
+  final d = jpegDimensions(raw);
+  if (d != null && d.width <= maxWidth) return raw;
   final decoded = img.decodeImage(raw);
   if (decoded == null) return raw;
   return _encodeDecodedWithWidth(decoded, maxWidth, quality);
@@ -298,13 +305,49 @@ Uint8List resizeJpegBytesForExport(
 
   if (photoBudgetBytes == null || photoBudgetBytes <= 0) {
     for (final e in existing) {
-      final raw = e.value.readAsBytesSync();
+      final origPath = keyToFilePath[e.key] ?? e.value.path;
+      final origFile = File(origPath);
+      final raw = origFile.existsSync() ? origFile.readAsBytesSync() : e.value.readAsBytesSync();
+      final d = jpegDimensions(raw);
+
+      // Fast path 100% HD Lossless: Jika foto sudah di bawah 2560px (atau <= desiredMaxWidth),
+      // dan diinginkan kualitas tinggi, gunakan raw bytes asli langsung (0ms, 100% jernih tanpa re-encode)
+      if (d != null && d.width <= math.max(desiredMaxWidth, 2560) && desiredQuality >= 90) {
+        out[e.key] = raw;
+        usedBytes += raw.length;
+        continue;
+      }
+
+      // Prioritaskan sidecar HD jika sudah ada dan resolusinya memenuhi syarat
+      final sc = hdSidecarFile(e.value);
+      if (sc.existsSync()) {
+        try {
+          final scBytes = sc.readAsBytesSync();
+          final scDim = jpegDimensions(scBytes);
+          if (scDim != null && scDim.width >= math.min(desiredMaxWidth, 1600) - 20) {
+            out[e.key] = scBytes;
+            usedBytes += scBytes.length;
+            continue;
+          } else {
+            try {
+              sc.deleteSync();
+            } catch (_) {}
+          }
+        } catch (_) {}
+      }
+
       final isSlot = e.key.contains('slot_');
       final scaled = isSlot
           ? prepareSlotJpegForExcel(raw, maxWidth: desiredMaxWidth, quality: desiredQuality)
           : resizeJpegBytesForExport(raw, desiredMaxWidth, desiredQuality);
       out[e.key] = scaled;
       usedBytes += scaled.length;
+      try {
+        final targetSc = hdSidecarFile(origFile);
+        if (!targetSc.existsSync() && scaled.length > 50 * 1024) {
+          targetSc.writeAsBytesSync(scaled);
+        }
+      } catch (_) {}
     }
     return (photos: out, totalBytes: usedBytes);
   }
@@ -322,31 +365,33 @@ Uint8List resizeJpegBytesForExport(
     final remainingCount = totalCount - i;
     final perPhotoCap = math.max(16 * 1024, remainingBudget ~/ remainingCount);
 
-    final raw = e.value.readAsBytesSync();
-    final d = jpegDimensions(raw);
-
-    // Fast path super cepat: jika foto asli sudah JPEG valid dan ukuran byte
-    // berada dalam batas budget per foto, langsung gunakan bytes aslinya tanpa perlu decode ulang di CPU.
-    // Ini membuat ekspor Excel & PDF melesat instan (1-2 detik) tanpa beban proses berat.
-    if (raw.length <= perPhotoCap &&
-        d != null &&
-        d.width <= (desiredMaxWidth * 1.5).round()) {
-      out[e.key] = raw;
-      usedBytes += raw.length;
-      continue;
-    }
-
-    // Cek cache sidecar HD / optimized yang sudah pernah dibuat
+    // Fast path 1: Sidecar yang sudah ada langsung pakai jika ukurannya dan resolusinya aman
     final sc = hdSidecarFile(e.value);
     if (sc.existsSync()) {
       try {
         final scBytes = sc.readAsBytesSync();
-        if (scBytes.length <= perPhotoCap * 1.3) {
+        final scDimensions = jpegDimensions(scBytes);
+        if (scDimensions != null &&
+            scDimensions.width >= desiredMaxWidth - 20 &&
+            scBytes.length <= perPhotoCap) {
           out[e.key] = scBytes;
           usedBytes += scBytes.length;
           continue;
         }
       } catch (_) {}
+    }
+
+    final raw = e.value.readAsBytesSync();
+    final d = jpegDimensions(raw);
+
+    // Fast path 2: Foto asli sudah JPEG valid dan ukuran byte dalam batas aman
+    if (d != null &&
+        d.width <= math.max(desiredMaxWidth, 2560) &&
+        (raw.length <= perPhotoCap ||
+            (remainingCount == 1 && raw.length <= remainingBudget))) {
+      out[e.key] = raw;
+      usedBytes += raw.length;
+      continue;
     }
 
     final decoded = img.decodeImage(raw);
@@ -356,38 +401,36 @@ Uint8List resizeJpegBytesForExport(
       continue;
     }
 
-    var toEncode = decoded;
-
-    var curW = math.min(toEncode.width, start.width);
+    // Hitung resolusi dan kualitas target secara matematis dalam 1 langkah cepat tanpa re-encoding berulang
+    final curBytes = raw.length;
+    var curW = math.min(decoded.width, start.width);
     var curQ = start.quality;
-    var best = _encodeDecodedWithWidth(toEncode, curW, curQ);
+    if (curBytes > perPhotoCap && perPhotoCap > 0) {
+      final ratio = perPhotoCap / curBytes;
+      // Estimasi analitik kuadratik: rasio luas * safety margin 0.90 agar langsung tepat masuk dalam 1 pass
+      final shrink = math.sqrt(ratio * 0.90).clamp(0.15, 0.96);
+      curW = (curW * shrink).round().clamp(320, curW);
+      curQ = (curQ * math.pow(ratio, 0.16)).round().clamp(45, curQ);
+    }
 
-    // Simpan ke sidecar agar ekspor berikutnya langsung instan
+    var best = _encodeDecodedWithWidth(decoded, curW, curQ);
+    if (best.length > perPhotoCap && perPhotoCap > 0) {
+      // Koreksi presisi instan (1 pass tambahan maksimal tanpa loop berulang)
+      final corr = (math.sqrt(perPhotoCap / best.length) * 0.92).clamp(0.3, 0.95);
+      curW = (curW * corr).round().clamp(280, curW);
+      curQ = (curQ * 0.88).round().clamp(42, curQ);
+      best = _encodeDecodedWithWidth(decoded, curW, curQ);
+    }
+    out[e.key] = best;
+    usedBytes += best.length;
+
+    // HANYA simpan sidecar jika tidak dalam mode pembatasan budget ketat
+    // agar kualitas foto ekspor HD berikutnya tidak menurun
     try {
-      if (!sc.existsSync()) {
+      if (!sc.existsSync() && photoBudgetBytes == null) {
         sc.writeAsBytesSync(best);
       }
     } catch (_) {}
-
-    // Jika melewati jatah per-foto, turunkan kualitas tipis dulu lalu resolusi secara halus
-    // (tetap menjaga ketajaman DPI setinggi mungkin).
-    for (var attempt = 0; attempt < 3 && best.length > (perPhotoCap * 1.08); attempt++) {
-      final ratio = perPhotoCap / best.length;
-      if (ratio >= 0.72 && curQ > 66) {
-        curQ = math.max(58, (curQ - 10).round());
-      } else {
-        final shrink = math.sqrt(ratio.clamp(0.15, 0.92)) * 0.95;
-        curW = (curW * shrink).round().clamp(320, curW);
-        curQ = math.max(50, curQ - 6);
-      }
-      final candidate = _encodeDecodedWithWidth(toEncode, curW, curQ);
-      if (candidate.length < best.length) {
-        best = candidate;
-      }
-    }
-
-    out[e.key] = best;
-    usedBytes += best.length;
   }
 
   return (photos: out, totalBytes: usedBytes);

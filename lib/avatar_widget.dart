@@ -1,27 +1,267 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'crop_screen.dart' show PhotoCropDialog;
 import 'models.dart';
+import 'store.dart' show CropRect, Store, saveFileToDeviceGallery;
 
-/// Mengubah gambar foto galeri menjadi thumbnail persegi 160x160 JPEG base64
-/// agar ringan disimpan ke `AppUser.avatarBase64` dan Google Spreadsheet.
-String encodeAvatarThumbnail(Uint8List raw) {
+/// Mengubah gambar foto galeri menjadi thumbnail persegi hingga 360x360 JPEG base64
+/// yang tetap tajam namun aman di bawah batas sel Google Sheets (50.000 karakter).
+String encodeAvatarThumbnail(Uint8List raw, {CropRect? crop}) {
   final decoded = img.decodeImage(raw);
   if (decoded == null) return '';
   final baked = img.bakeOrientation(decoded);
   final minSide = baked.width < baked.height ? baked.width : baked.height;
-  final cx = (baked.width - minSide) ~/ 2;
-  final cy = (baked.height - minSide) ~/ 2;
+  final cx = crop != null && !crop.isFit
+      ? (crop.left * baked.width).round().clamp(0, baked.width - 1)
+      : (baked.width - minSide) ~/ 2;
+  final cy = crop != null && !crop.isFit
+      ? (crop.top * baked.height).round().clamp(0, baked.height - 1)
+      : (baked.height - minSide) ~/ 2;
+  final width = crop != null && !crop.isFit
+      ? (crop.width * baked.width).round().clamp(1, baked.width - cx)
+      : minSide;
+  final height = crop != null && !crop.isFit
+      ? (crop.height * baked.height).round().clamp(1, baked.height - cy)
+      : minSide;
   final square = img.copyCrop(
     baked,
     x: cx,
     y: cy,
-    width: minSide,
-    height: minSide,
+    width: width,
+    height: height,
   );
-  final thumb = img.copyResize(square, width: 160, height: 160);
-  return base64Encode(img.encodeJpg(thumb, quality: 78));
+  // Batasi maksimal 360x360 dan pastikan panjang base64 <= 36.000 karakter
+  // agar tetap tajam namun selalu aman di bawah batas 50.000 karakter Google Sheets.
+  final startSide = square.width > square.height ? square.width : square.height;
+  final candidateSides = <int>[
+    if (startSide <= 360) startSide,
+    for (final s in const [360, 280, 220, 160, 120, 96])
+      if (s < startSide || s <= 360) s,
+  ];
+  var encoded = '';
+  for (final side in candidateSides) {
+    final thumb = (square.width > side || square.height > side)
+        ? img.copyResize(square, width: side, height: side)
+        : square;
+    for (final quality in const [86, 74, 62, 48]) {
+      encoded = base64Encode(img.encodeJpg(thumb, quality: quality));
+      if (encoded.length <= 36000) return encoded;
+    }
+  }
+  return encoded;
+}
+
+/// Menampilkan foto profil detail dalam layar penuh dengan kontrol InteractiveViewer
+/// yang mendukung pinch-to-zoom (zoom jauh/dekat) untuk semua role.
+Future<void> showAvatarZoomDialog(
+  BuildContext context, {
+  required AppUser? user,
+  String? title,
+}) {
+  final type = user?.avatarType ?? 'male';
+  final b64 = user?.avatarBase64 ?? '';
+  final displayName = (user?.displayName.isNotEmpty ?? false)
+      ? user!.displayName
+      : (user?.username ?? 'Pengguna');
+  final role = user?.role ?? 'user';
+  final roleLabel = role == 'superadmin'
+      ? 'Super Administrator'
+      : (role == 'admin' ? 'Administrator' : 'Pelaksana Lapangan');
+
+  Widget contentWidget;
+  if (type == 'custom' && b64.isNotEmpty) {
+    try {
+      final bytes = base64Decode(b64);
+      contentWidget = Image.memory(
+        bytes,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.high,
+      );
+    } catch (_) {
+      contentWidget = UserAvatar(user: user, radius: 120);
+    }
+  } else {
+    contentWidget = SizedBox(
+      width: 280,
+      height: 280,
+      child: ClipOval(
+        child: CustomPaint(
+          painter: _VectorAvatarPainter(isFemale: type == 'female'),
+        ),
+      ),
+    );
+  }
+
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => Dialog.fullscreen(
+      backgroundColor: Colors.black,
+      child: SafeArea(
+        child: Stack(
+          children: [
+            Center(
+              child: InteractiveViewer(
+                minScale: 0.5,
+                maxScale: 6.0,
+                clipBehavior: Clip.none,
+                child: Hero(
+                  tag: 'avatar_zoom_${user?.id ?? "preview"}',
+                  child: contentWidget,
+                ),
+              ),
+            ),
+            Positioned(
+              top: 12,
+              left: 16,
+              right: 64,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title ?? displayName,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      shadows: [Shadow(blurRadius: 6, color: Colors.black)],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    roleLabel,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.8),
+                      fontSize: 12,
+                      shadows: const [Shadow(blurRadius: 6, color: Colors.black)],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.pinch_rounded,
+                            size: 13, color: Colors.white70),
+                        SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            'Cubit layar untuk zoom jauh / dekat',
+                            style: TextStyle(color: Colors.white70, fontSize: 11),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              top: 12,
+              right: 12,
+              child: IconButton.filledTonal(
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.white24,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () => Navigator.pop(ctx),
+                icon: const Icon(Icons.close_rounded),
+                tooltip: 'Tutup',
+              ),
+            ),
+            Positioned(
+              bottom: 20,
+              left: 20,
+              right: 20,
+              child: Center(
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF0B3C7D),
+                    foregroundColor: Colors.white,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                  ),
+                  onPressed: () => downloadUserAvatarHd(context, user),
+                  icon: const Icon(Icons.download_rounded, size: 18),
+                  label: const Text('Unduh Foto Profil HD',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// Mengunduh foto profil ke galeri ponsel dalam resolusi HD jernih
+Future<void> downloadUserAvatarHd(BuildContext context, AppUser? user) async {
+  try {
+    Uint8List? bytes;
+    final type = user?.avatarType ?? 'male';
+    final b64 = user?.avatarBase64 ?? '';
+    if (type == 'custom' && b64.isNotEmpty) {
+      bytes = base64Decode(b64);
+    } else {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder, const Rect.fromLTWH(0, 0, 720, 720));
+      final painter = _VectorAvatarPainter(isFemale: type == 'female');
+      painter.paint(canvas, const Size(720, 720));
+      final picture = recorder.endRecording();
+      final imgObj = await picture.toImage(720, 720);
+      final byteData = await imgObj.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData != null) bytes = byteData.buffer.asUint8List();
+    }
+    if (bytes == null || bytes.isEmpty) throw 'Foto tidak dapat diekstraksi.';
+    final tempDir = await getTemporaryDirectory();
+    final uname = user?.username.trim().isNotEmpty == true ? user!.username.trim() : 'user';
+    final tempFile = File('${tempDir.path}/avatar_${uname}_${DateTime.now().millisecondsSinceEpoch}.jpg');
+    await tempFile.writeAsBytes(bytes);
+    final saved = await saveFileToDeviceGallery(tempFile, customName: 'Foto_Profil_$uname.jpg');
+    if (!context.mounted) return;
+    if (saved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Foto profil HD berhasil diunduh & tersimpan di Galeri HP!'),
+          backgroundColor: Colors.green,
+          duration: Duration(seconds: 3),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Foto profil tersimpan di file perangkat: ${tempFile.path}'),
+          backgroundColor: Colors.blueGrey,
+        ),
+      );
+    }
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal mengunduh foto profil: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
 }
 
 /// Widget avatar pengguna seragam:
@@ -33,35 +273,56 @@ class UserAvatar extends StatelessWidget {
     super.key,
     required this.user,
     this.radius = 22,
+    this.enableZoomOnTap = false,
   });
 
   final AppUser? user;
   final double radius;
+  final bool enableZoomOnTap;
 
   @override
   Widget build(BuildContext context) {
     final type = user?.avatarType ?? 'male';
     final b64 = user?.avatarBase64 ?? '';
 
+    Widget avatarCore;
     if (type == 'custom' && b64.isNotEmpty) {
       try {
         final bytes = base64Decode(b64);
-        return CircleAvatar(
+        avatarCore = CircleAvatar(
           radius: radius,
           backgroundImage: MemoryImage(bytes),
           backgroundColor: Colors.blue.shade100,
         );
-      } catch (_) {}
+      } catch (_) {
+        avatarCore = SizedBox(
+          width: radius * 2,
+          height: radius * 2,
+          child: ClipOval(
+            child: CustomPaint(
+              painter: _VectorAvatarPainter(isFemale: type == 'female'),
+            ),
+          ),
+        );
+      }
+    } else {
+      avatarCore = SizedBox(
+        width: radius * 2,
+        height: radius * 2,
+        child: ClipOval(
+          child: CustomPaint(
+            painter: _VectorAvatarPainter(isFemale: type == 'female'),
+          ),
+        ),
+      );
     }
 
-    return SizedBox(
-      width: radius * 2,
-      height: radius * 2,
-      child: ClipOval(
-        child: CustomPaint(
-          painter: _VectorAvatarPainter(isFemale: type == 'female'),
-        ),
-      ),
+    if (!enableZoomOnTap) return avatarCore;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(radius),
+      onTap: () => showAvatarZoomDialog(context, user: user),
+      child: avatarCore,
     );
   }
 }
@@ -187,13 +448,17 @@ Future<void> showUserProfileBiodataDialog(
   AppUser? user, {
   bool isCloudConnected = false,
   String? extraInfo,
+  Store? store,
 }) {
   final isAdmin = user?.isAdmin == true;
-  final displayName = user?.displayName ?? (isAdmin ? 'Administrator' : 'Pelaksana Lapangan');
+  final displayName =
+      user?.displayName ?? (isAdmin ? 'Administrator' : 'Pelaksana Lapangan');
   final username = user?.username ?? (isAdmin ? 'admin' : 'user');
-  final roleLabel = isAdmin ? 'Administrator / Pengawas Pusat' : 'Pelaksana Lapangan';
+  final roleLabel =
+      isAdmin ? 'Administrator / Pengawas Pusat' : 'Pelaksana Lapangan';
   final active = user?.active ?? true;
-  final allowed = user?.allowedPrograms ?? const ['revitalisasi', 'rehabilitasi', 'custom'];
+  final allowed =
+      user?.allowedPrograms ?? const ['revitalisasi', 'rehabilitasi', 'custom'];
 
   return showDialog<void>(
     context: context,
@@ -203,16 +468,136 @@ Future<void> showUserProfileBiodataDialog(
       contentPadding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
       title: Column(
         children: [
-          Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: isAdmin ? const Color(0xFF0B3C7D) : const Color(0xFF1565C0),
-                width: 2.5,
+          InkWell(
+            onTap: () => showAvatarZoomDialog(context, user: user),
+            borderRadius: BorderRadius.circular(44),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: isAdmin
+                          ? const Color(0xFF0B3C7D)
+                          : const Color(0xFF1565C0),
+                      width: 2.5,
+                    ),
+                  ),
+                  child: UserAvatar(user: user, radius: 40),
+                ),
+                Positioned(
+                  bottom: 0,
+                  right: 0,
+                  child: CircleAvatar(
+                    radius: 12,
+                    backgroundColor: const Color(0xFF0B3C7D),
+                    child: const Icon(Icons.zoom_in_rounded,
+                        size: 14, color: Colors.white),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          InkWell(
+            onTap: () => showAvatarZoomDialog(context, user: user),
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.blue.shade50,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.blue.shade200),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.zoom_in_rounded,
+                      size: 14, color: Colors.blue.shade900),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      'Klik Foto untuk Zoom Detail',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.blue.shade900,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
               ),
             ),
-            child: UserAvatar(user: user, radius: 40),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            alignment: WrapAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  side: BorderSide(color: Colors.blue.shade700),
+                ),
+                onPressed: () => downloadUserAvatarHd(context, user),
+                icon: const Icon(Icons.download_rounded, size: 14),
+                label: const Text('Unduh Foto (HD)',
+                    style: TextStyle(fontSize: 11)),
+              ),
+              if (store != null &&
+                  (store.currentUser?.id == user?.id ||
+                      (store.currentUser?.isAdminOrSuper ?? false)))
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    side: BorderSide(color: Colors.teal.shade700),
+                  ),
+                  onPressed: () async {
+                    final picker = ImagePicker();
+                    final picked = await picker.pickImage(
+                      source: ImageSource.gallery,
+                      maxWidth: 2400,
+                      maxHeight: 2400,
+                      imageQuality: 95,
+                    );
+                    if (picked == null || !context.mounted) return;
+                    final rawBytes = await picked.readAsBytes();
+                    if (!context.mounted) return;
+                    final crop = await PhotoCropDialog.show(
+                      context,
+                      rawBytes: rawBytes,
+                      aspect: 1.0,
+                      title: 'Pangkas Foto Profil (HD)',
+                    );
+                    if (crop == null || !context.mounted) return;
+                    final b64 = encodeAvatarThumbnail(rawBytes, crop: crop);
+                    if (b64.isNotEmpty && user != null) {
+                      await store.updateUserAvatar(user, b64);
+                      if (context.mounted) {
+                        Navigator.pop(ctx);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                                'Foto profil HD berhasil diperbarui & tersinkron!'),
+                            backgroundColor: Colors.green,
+                          ),
+                        );
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.add_a_photo_outlined, size: 14),
+                  label: const Text('Ganti Foto Profil (HD)',
+                      style: TextStyle(fontSize: 11)),
+                ),
+            ],
           ),
           const SizedBox(height: 10),
           Text(

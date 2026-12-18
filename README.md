@@ -60,3 +60,13 @@ Apabila ditemukan ketidakcocokan (misalnya salah satu file diperbarui sebagian),
 flutter analyze
 flutter test
 ```
+
+---
+
+## Pembaruan Aplikasi dan Sinkronisasi Cloud
+
+- Pasang APK pembaruan di atas aplikasi yang sudah ada; **jangan uninstall aplikasi atau menghapus penyimpanan aplikasi**. Android mempertahankan data lokal saat `applicationId` dan sertifikat penandatangan sama. Nomor versi dinaikkan agar APK pembaruan dikenali.
+- Backup Android diaktifkan untuk file proyek dan foto lokal. Backup sistem Android tidak selalu langsung berjalan dan tidak menggantikan backup manual atau sinkronisasi akun.
+- Untuk memindahkan data ke perangkat lain, login ke akun yang sama dan pulihkan data dari cloud. Foto asli yang sudah terkirim disimpan di Google Drive; pratinjau sinkronisasi dapat berupa thumbnail.
+- Agar integrasi lama ikut tersinkron, salin versi terbaru `google_sheets_script_Code.gs` ke Apps Script spreadsheet, simpan, lalu deploy versi web app terbaru dengan akses yang sama. Di spreadsheet, buka menu **Site Engineer** dan pilih **Aktifkan Sinkron Otomatis (15 Menit)**. Kiriman baru dari aplikasi tetap diperbarui langsung.
+- Folder `LaporanHarian_CloudPhotos`/`cloudphotos` digabungkan ke `LaporanHarian` saat unggah berikutnya atau saat menjalankan perapian folder. File dipindahkan, bukan dikompresi ulang; folder sumber yang kosong dipindahkan ke Sampah Drive agar dapat dipulihkan.

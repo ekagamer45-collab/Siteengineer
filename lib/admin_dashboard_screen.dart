@@ -1,17 +1,25 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'avatar_widget.dart';
 import 'custom_report_screen.dart';
+import 'crop_screen.dart';
+import 'daily_doc_models.dart';
+import 'daily_doc_screen.dart';
+import 'day_screen.dart';
 import 'export_ui.dart';
 import 'google_sheets_service.dart';
 import 'main.dart' show HomeScreen;
 import 'models.dart';
 import 'notification_service.dart';
+import 'progress_050100_models.dart';
+import 'progress_050100_screen.dart';
 import 'prototype_send_screen.dart';
 import 'rehab_models.dart';
 import 'rehab_screens.dart';
+import 'submission_photo_gallery.dart';
 import 'store.dart';
 
 /// Dashboard Admin untuk memantau kiriman laporan user dari Google Spreadsheet,
@@ -67,6 +75,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   @override
   void initState() {
     super.initState();
+    s.addListener(_onStoreChanged);
     final isSuper = s.currentUser?.isSuperAdmin == true;
     _tabs = TabController(length: isSuper ? 3 : 2, vsync: this);
     _urlCtrl = TextEditingController(text: s.appsScriptUrl);
@@ -86,8 +95,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     });
   }
 
+  void _onStoreChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    s.removeListener(_onStoreChanged);
     _pollTimer?.cancel();
     _tabs.dispose();
     _urlCtrl.dispose();
@@ -167,9 +181,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       barrierDismissible: true,
       builder: (ctx) {
         return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
           actionsPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
           title: Row(
             children: [
@@ -179,19 +195,25 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   color: Colors.blue.shade50,
                   shape: BoxShape.circle,
                 ),
-                child: Icon(Icons.mark_email_unread_rounded, color: Colors.blue.shade700, size: 24),
+                child: Icon(Icons.mark_email_unread_rounded,
+                    color: Colors.blue.shade700, size: 24),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Pesan Masuk!', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+                    const Text('Pesan Masuk!',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 17)),
                     Text(
                       reportsToShow.length == 1
                           ? '1 Laporan Baru Masuk'
                           : '${reportsToShow.length} Laporan Baru Masuk',
-                      style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600, fontWeight: FontWeight.normal),
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.grey.shade600,
+                          fontWeight: FontWeight.normal),
                     ),
                   ],
                 ),
@@ -206,7 +228,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               separatorBuilder: (_, __) => const Divider(height: 12),
               itemBuilder: (_, i) {
                 final rep = reportsToShow[i];
-                final localTime = rep.updatedAt.toLocal().toString().substring(11, 16);
+                final localTime =
+                    rep.updatedAt.toLocal().toString().substring(11, 16);
                 return ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: CircleAvatar(
@@ -214,7 +237,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         ? Colors.teal.shade100
                         : Colors.blue.shade100,
                     child: Text(
-                      rep.displayName.isNotEmpty ? rep.displayName[0].toUpperCase() : 'U',
+                      rep.displayName.isNotEmpty
+                          ? rep.displayName[0].toUpperCase()
+                          : 'U',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         color: rep.programType == 'rehabilitasi'
@@ -223,25 +248,38 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                       ),
                     ),
                   ),
-                  title: Row(
+                  title: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Text(
-                          rep.displayName,
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                        ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            rep.displayName,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.blue.shade50,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: Colors.blue.shade200, width: 0.8),
+                            ),
+                            child: Text(
+                              rep.programName.toUpperCase(),
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.blue.shade900),
+                            ),
+                          ),
+                        ],
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: Colors.blue.shade50,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          rep.programName.toUpperCase(),
-                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Colors.blue.shade900),
-                        ),
-                      ),
+                      const SizedBox(height: 2),
                     ],
                   ),
                   subtitle: Text(
@@ -272,7 +310,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 }
               },
               icon: const Icon(Icons.visibility_rounded, size: 18),
-              label: Text(reportsToShow.length == 1 ? 'Buka Laporan' : 'Lihat Semua (${reportsToShow.length})'),
+              label: Text(reportsToShow.length == 1
+                  ? 'Buka Laporan'
+                  : 'Lihat Semua (${reportsToShow.length})'),
             ),
           ],
         );
@@ -391,6 +431,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                             .substring(11, 16);
                         final dateStr =
                             '${sub.updatedAt.day}/${sub.updatedAt.month}/${sub.updatedAt.year}';
+                        final isDailyDoc = sub.programType == 'dok_harian';
+                        final is050100 = sub.programType == '0_50_100';
                         final isRehab = sub.programType == 'rehabilitasi';
                         final isCustom = sub.programType == 'custom';
 
@@ -399,52 +441,73 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                               horizontal: 8, vertical: 6),
                           leading: CircleAvatar(
                             radius: 20,
-                            backgroundColor: isRehab
-                                ? Colors.teal.shade100
-                                : (isCustom
-                                    ? Colors.purple.shade100
-                                    : Colors.blue.shade100),
+                            backgroundColor: isDailyDoc
+                                ? Colors.indigo.shade100
+                                : (is050100
+                                    ? Colors.deepOrange.shade100
+                                    : (isRehab
+                                        ? Colors.teal.shade100
+                                        : (isCustom
+                                            ? Colors.purple.shade100
+                                            : Colors.blue.shade100))),
                             child: Icon(
-                              isRehab
-                                  ? Icons.build_rounded
-                                  : (isCustom
-                                      ? Icons.dashboard_customize_rounded
-                                      : Icons.apartment_rounded),
+                              isDailyDoc
+                                  ? Icons.calendar_view_day_rounded
+                                  : (is050100
+                                      ? Icons.pie_chart_rounded
+                                      : (isRehab
+                                          ? Icons.build_rounded
+                                          : (isCustom
+                                              ? Icons.dashboard_customize_rounded
+                                              : Icons.apartment_rounded))),
                               size: 20,
-                              color: isRehab
-                                  ? Colors.teal.shade900
-                                  : (isCustom
-                                      ? Colors.purple.shade900
-                                      : Colors.blue.shade900),
+                              color: isDailyDoc
+                                  ? Colors.indigo.shade900
+                                  : (is050100
+                                      ? Colors.deepOrange.shade900
+                                      : (isRehab
+                                          ? Colors.teal.shade900
+                                          : (isCustom
+                                              ? Colors.purple.shade900
+                                              : Colors.blue.shade900))),
                             ),
                           ),
-                          title: Row(
+                          title: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(
-                                child: Text(
-                                  sub.displayName,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13.5,
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    sub.displayName,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13.5,
+                                    ),
                                   ),
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.blue.shade50,
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  sub.programName.toUpperCase(),
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.blue.shade900,
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.blue.shade50,
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(
+                                          color: Colors.blue.shade200, width: 0.8),
+                                    ),
+                                    child: Text(
+                                      sub.programName.toUpperCase(),
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.blue.shade900,
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                ],
                               ),
+                              const SizedBox(height: 2),
                             ],
                           ),
                           subtitle: Column(
@@ -487,22 +550,73 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   Future<void> _openSubmissionEditor(CloudSubmission sub) async {
+    String progressText =
+        'Memuat data laporan & foto kiriman ${sub.displayName}...';
+    StateSetter? dialogSetState;
+    bool dialogOpen = true;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          dialogSetState = setDlgState;
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            content: Row(
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(width: 18),
+                Expanded(
+                  child: Text(
+                    progressText,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    ).then((_) => dialogOpen = false);
+
     setState(() {
       _busy = true;
-      _busyMsg = 'Memuat data laporan & foto kiriman ${sub.displayName}...';
-    });
-    final r = await s.restoreSubmissionToLocal(
-      sub,
-      onProgress: (m) {
-        if (mounted) setState(() => _busyMsg = m);
-      },
-    );
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _busyMsg = '';
+      _busyMsg = progressText;
     });
 
+    CloudResult<int> r;
+    try {
+      r = await s.restoreSubmissionToLocal(
+        sub,
+        forceOverwrite: true,
+        downloadFromDrive: false,
+        onProgress: (m) {
+          progressText = m;
+          if (mounted) setState(() => _busyMsg = m);
+          if (dialogOpen && dialogSetState != null) {
+            try {
+              dialogSetState!(() {});
+            } catch (_) {}
+          }
+        },
+      );
+    } catch (e) {
+      r = CloudResult(ok: false, message: 'Gagal memuat laporan: $e');
+    } finally {
+      if (mounted) {
+        if (dialogOpen && Navigator.of(context, rootNavigator: true).canPop()) {
+          Navigator.of(context, rootNavigator: true).pop();
+        }
+        setState(() {
+          _busy = false;
+          _busyMsg = '';
+        });
+      }
+    }
+
+    if (!mounted) return;
     if (!r.ok) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -520,24 +634,61 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       ),
     );
 
-    if (sub.programType == 'rehabilitasi') {
-      await Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => RehabHomeScreen(store: s)),
-      );
-    } else if (sub.programType == 'custom') {
-      final cp = CustomProgram.fromJson(sub.payloadJson);
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => CustomReportScreen(store: s, program: cp),
-        ),
-      );
-    } else {
-      await Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => const HomeScreen()),
-      );
+    s.activeEditingSubmission = sub;
+    try {
+      if (sub.programType == 'dok_harian') {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => DailyDocScreen(store: s)),
+        );
+      } else if (sub.programType == '0_50_100') {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => Progress050100Screen(store: s)),
+        );
+      } else if (sub.programType == 'rehabilitasi') {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => RehabHomeScreen(store: s)),
+        );
+      } else if (sub.programType == 'custom') {
+        final cp = CustomProgram.fromJson(sub.payloadJson);
+        if (cp.templateType == 'revitalisasi') {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const HomeScreen()),
+          );
+        } else if (cp.templateType == 'rehabilitasi') {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (_) => RehabHomeScreen(store: s, customProgram: cp)),
+          );
+        } else {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => CustomReportScreen(store: s, program: cp),
+            ),
+          );
+        }
+      } else {
+        final dayIdx = s.dayIndexFromSubmission(sub);
+        if (dayIdx != null) {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => DayScreen(index: dayIdx)),
+          );
+        } else {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const HomeScreen()),
+          );
+        }
+      }
+    } finally {
+      s.activeEditingSubmission = null;
+      s.endCustomRevitalisasi();
     }
     if (mounted) setState(() {});
   }
@@ -549,7 +700,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
-            Icon(Icons.delete_forever_rounded, color: Colors.red.shade700, size: 26),
+            Icon(Icons.delete_forever_rounded,
+                color: Colors.red.shade700, size: 26),
             const SizedBox(width: 8),
             const Expanded(
               child: Text(
@@ -577,7 +729,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               ),
               child: Row(
                 children: [
-                  Icon(Icons.warning_amber_rounded, size: 18, color: Colors.amber.shade900),
+                  Icon(Icons.warning_amber_rounded,
+                      size: 18, color: Colors.amber.shade900),
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
@@ -637,15 +790,29 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     final titleCtrl = TextEditingController(text: sub.title);
     final summaryCtrl = TextEditingController(text: sub.summary);
     int selectedWeek = sub.weekNumber;
+    DateTime selectedDate = sub.updatedAt;
+
+    // Deteksi hari saat ini dari label
+    String detectedDay = 'Semua';
+    for (final h in hariNama) {
+      if (sub.dayLabels.any((l) => l.toLowerCase().contains(h.toLowerCase())) ||
+          sub.summary.toLowerCase().contains(h.toLowerCase())) {
+        detectedDay = h;
+        break;
+      }
+    }
+    String selectedDay = detectedDay;
 
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(
             children: [
-              Icon(Icons.edit_note_rounded, color: Colors.indigo.shade700, size: 26),
+              Icon(Icons.edit_note_rounded,
+                  color: Colors.indigo.shade700, size: 26),
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
@@ -676,16 +843,76 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    const Text('Minggu ke: ', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    const Text('Minggu ke: ',
+                        style: TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w600)),
                     const SizedBox(width: 8),
                     DropdownButton<int>(
                       value: selectedWeek,
                       items: List.generate(52, (i) => i + 1).map((w) {
-                        return DropdownMenuItem(value: w, child: Text('Minggu $w'));
+                        return DropdownMenuItem(
+                            value: w, child: Text('Minggu $w'));
                       }).toList(),
                       onChanged: (v) {
                         if (v != null) setDlgState(() => selectedWeek = v);
                       },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Text('Hari Laporan: ',
+                        style: TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        initialValue: selectedDay,
+                        isDense: true,
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: [
+                          const DropdownMenuItem(
+                              value: 'Semua', child: Text('Semua Hari (Mingguan)')),
+                          for (final h in hariNama)
+                            DropdownMenuItem(value: h, child: Text('Hari $h')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setDlgState(() => selectedDay = v);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Text('Tanggal Laporan: ',
+                        style: TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.calendar_today_rounded, size: 16),
+                        label: Text(
+                          '${selectedDate.day.toString().padLeft(2, '0')}/${selectedDate.month.toString().padLeft(2, '0')}/${selectedDate.year}',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                        onPressed: () async {
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: selectedDate,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(2035),
+                          );
+                          if (picked != null) {
+                            setDlgState(() => selectedDate = picked);
+                          }
+                        },
+                      ),
                     ),
                   ],
                 ),
@@ -695,7 +922,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   maxLines: 3,
                   decoration: const InputDecoration(
                     labelText: 'Ringkasan / Catatan Admin',
-                    hintText: 'Misal: Disetujui, atau catatan revisi volume...',
+                    hintText: 'Misal: Disetujui, perbaikan hari/tanggal...',
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
@@ -732,11 +959,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       _busyMsg = 'Menyimpan perubahan informasi laporan...';
     });
 
+    final String dayFolderLabel = selectedDay == 'Semua'
+        ? 'Minggu_$selectedWeek'
+        : Store.formatDriveDayFolderName(selectedDate);
+
     final res = await s.updateSubmissionInfo(
       submissionId: sub.id,
       title: titleCtrl.text,
       summary: summaryCtrl.text,
       weekNumber: selectedWeek,
+      dayLabel: dayFolderLabel,
+      newDate: selectedDate,
     );
 
     if (!mounted) return;
@@ -776,6 +1009,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     }
     if (!mounted) return;
 
+    final isDailyDoc = sub.programType == 'dok_harian';
+    final is050100 = sub.programType == '0_50_100';
     final isCustomFree = sub.programType == 'custom' &&
         (sub.payloadJson['templateType'] == 'custom' ||
             sub.payloadJson['customData'] != null);
@@ -789,7 +1024,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       subtitle: '${sub.title} • Pengirim: ${sub.displayName}',
       photoCount: sub.totalPhotos,
       onBuildXlsx: (size) {
-        if (isCustomFree) {
+        if (isDailyDoc) {
+          final p = DailyDocProject.fromJson(sub.payloadJson);
+          return s.exportDailyDocXlsx(
+            size: size,
+            overrideProject: p,
+            overridePhotoDir: photoPath,
+          );
+        } else if (is050100) {
+          final p = Progress050100Project.fromJson(sub.payloadJson);
+          return s.exportProgress050100Xlsx(
+            size: size,
+            overrideProject: p,
+            overridePhotoDir: photoPath,
+          );
+        } else if (isCustomFree) {
           final cp = CustomProgram.fromJson(sub.payloadJson);
           return s.exportCustomXlsx(
             cp,
@@ -825,7 +1074,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         }
       },
       onBuildPdf: (size) {
-        if (isCustomFree) {
+        if (isDailyDoc) {
+          final p = DailyDocProject.fromJson(sub.payloadJson);
+          return s.exportDailyDocPdf(
+            size: size,
+            overrideProject: p,
+            overridePhotoDir: photoPath,
+          );
+        } else if (is050100) {
+          final p = Progress050100Project.fromJson(sub.payloadJson);
+          return s.exportProgress050100Pdf(
+            size: size,
+            overrideProject: p,
+            overridePhotoDir: photoPath,
+          );
+        } else if (isCustomFree) {
           final cp = CustomProgram.fromJson(sub.payloadJson);
           return s.exportCustomPdf(
             cp,
@@ -863,6 +1126,53 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     );
   }
 
+  void _showAvatarPreview(
+    BuildContext context,
+    String avatarType,
+    String avatarBase64,
+  ) {
+    final Widget image = avatarType == 'custom' && avatarBase64.isNotEmpty
+        ? Image.memory(base64Decode(avatarBase64), fit: BoxFit.contain)
+        : UserAvatar(
+            user: AppUser(
+              id: 'preview',
+              username: '',
+              password: '',
+              displayName: '',
+              avatarType: avatarType,
+              avatarBase64: avatarBase64,
+            ),
+            radius: 100,
+          );
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: Stack(
+          children: [
+            Center(
+              child: InteractiveViewer(
+                minScale: 0.5,
+                maxScale: 5,
+                child: image,
+              ),
+            ),
+            Positioned(
+              top: 12,
+              right: 12,
+              child: SafeArea(
+                child: IconButton.filledTonal(
+                  onPressed: () => Navigator.pop(ctx),
+                  icon: const Icon(Icons.close),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _showUserEditor({AppUser? existing}) async {
     final uname = TextEditingController(text: existing?.username ?? '');
     final pwd = TextEditingController(text: existing?.password ?? '');
@@ -872,7 +1182,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     String avatarType = existing?.avatarType ?? 'male';
     String avatarBase64 = existing?.avatarBase64 ?? '';
     final allowed = <String>{
-      ...(existing?.allowedPrograms ?? ['revitalisasi', 'rehabilitasi', 'custom']),
+      ...(existing?.allowedPrograms ??
+          ['revitalisasi', 'rehabilitasi', 'dok_harian', '0_50_100', 'custom']),
     };
 
     final ok = await showDialog<bool>(
@@ -888,7 +1199,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             avatarBase64: avatarBase64,
           );
           return AlertDialog(
-            title: Text(existing == null ? 'Tambah Akun User' : 'Edit Akun User'),
+            title:
+                Text(existing == null ? 'Tambah Akun User' : 'Edit Akun User'),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -899,23 +1211,36 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                       children: [
                         UserAvatar(user: previewUser, radius: 34),
                         const SizedBox(height: 8),
+                        TextButton.icon(
+                          onPressed: () => _showAvatarPreview(
+                            ctx,
+                            avatarType,
+                            avatarBase64,
+                          ),
+                          icon: const Icon(Icons.zoom_in, size: 18),
+                          label: const Text('Lihat pratinjau'),
+                        ),
                         SegmentedButton<String>(
                           showSelectedIcon: false,
                           segments: const [
                             ButtonSegment(
                               value: 'male',
-                              label: Text('Cowok', style: TextStyle(fontSize: 11.5)),
+                              label: Text('Cowok',
+                                  style: TextStyle(fontSize: 11.5)),
                               icon: Icon(Icons.face, size: 16),
                             ),
                             ButtonSegment(
                               value: 'female',
-                              label: Text('Cewek', style: TextStyle(fontSize: 11.5)),
+                              label: Text('Cewek',
+                                  style: TextStyle(fontSize: 11.5)),
                               icon: Icon(Icons.face_3, size: 16),
                             ),
                             ButtonSegment(
                               value: 'custom',
-                              label: Text('Galeri', style: TextStyle(fontSize: 11.5)),
-                              icon: Icon(Icons.photo_library_outlined, size: 16),
+                              label: Text('Galeri',
+                                  style: TextStyle(fontSize: 11.5)),
+                              icon:
+                                  Icon(Icons.photo_library_outlined, size: 16),
                             ),
                           ],
                           selected: {avatarType},
@@ -924,12 +1249,23 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                             if (pickedType == 'custom') {
                               final imgFile = await ImagePicker().pickImage(
                                 source: ImageSource.gallery,
-                                maxWidth: 512,
-                                maxHeight: 512,
+                                maxWidth: 2400,
+                                maxHeight: 2400,
+                                imageQuality: 95,
                               );
+                              if (!ctx.mounted) return;
                               if (imgFile != null) {
                                 final bytes = await imgFile.readAsBytes();
-                                final b64 = encodeAvatarThumbnail(bytes);
+                                if (!ctx.mounted) return;
+                                final crop = await PhotoCropDialog.show(
+                                  ctx,
+                                  rawBytes: bytes,
+                                  aspect: 1,
+                                  title: 'Pangkas Foto Profil',
+                                );
+                                if (crop == null || !ctx.mounted) return;
+                                final b64 =
+                                    encodeAvatarThumbnail(bytes, crop: crop);
                                 if (b64.isNotEmpty) {
                                   setDlg(() {
                                     avatarType = 'custom';
@@ -948,97 +1284,124 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   const SizedBox(height: 10),
                   TextField(
                     controller: name,
-                    decoration: const InputDecoration(labelText: 'Nama Lengkap'),
+                    decoration:
+                        const InputDecoration(labelText: 'Nama Lengkap'),
                   ),
-                TextField(
-                  controller: uname,
-                  decoration: const InputDecoration(labelText: 'Username Login'),
-                ),
-                TextField(
-                  controller: pwd,
-                  decoration: const InputDecoration(labelText: 'Password'),
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  initialValue: const ['user', 'admin', 'superadmin'].contains(role)
-                      ? role
-                      : 'user',
-                  decoration: const InputDecoration(labelText: 'Peran (Role Akun)'),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'user',
-                      child: Text('User (Pelaksana Lapangan)'),
+                  TextField(
+                    controller: uname,
+                    decoration:
+                        const InputDecoration(labelText: 'Username Login'),
+                  ),
+                  TextField(
+                    controller: pwd,
+                    decoration: const InputDecoration(labelText: 'Password'),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    initialValue:
+                        const ['user', 'admin', 'superadmin'].contains(role)
+                            ? role
+                            : 'user',
+                    decoration:
+                        const InputDecoration(labelText: 'Peran (Role Akun)'),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'user',
+                        child: Text('User (Pelaksana Lapangan)'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'admin',
+                        child: Text('Admin (Monitoring Laporan)'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'superadmin',
+                        child: Text('Superadmin (Kelola Akun & Cloud)'),
+                      ),
+                    ],
+                    onChanged: (v) => setDlg(() => role = v ?? 'user'),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Akses Menu Dashboard User:',
+                    style:
+                        TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Revitalisasi'),
+                    value: allowed.contains('revitalisasi'),
+                    onChanged: (v) => setDlg(
+                      () => v == true
+                          ? allowed.add('revitalisasi')
+                          : allowed.remove('revitalisasi'),
                     ),
-                    DropdownMenuItem(
-                      value: 'admin',
-                      child: Text('Admin (Monitoring Laporan)'),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Rehabilitasi'),
+                    value: allowed.contains('rehabilitasi'),
+                    onChanged: (v) => setDlg(
+                      () => v == true
+                          ? allowed.add('rehabilitasi')
+                          : allowed.remove('rehabilitasi'),
                     ),
-                    DropdownMenuItem(
-                      value: 'superadmin',
-                      child: Text('Superadmin (Kelola Akun & Cloud)'),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Dokumentasi Harian'),
+                    value: allowed.contains('dok_harian'),
+                    onChanged: (v) => setDlg(
+                      () => v == true
+                          ? allowed.add('dok_harian')
+                          : allowed.remove('dok_harian'),
                     ),
-                  ],
-                  onChanged: (v) => setDlg(() => role = v ?? 'user'),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Akses Menu Dashboard User:',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
-                ),
-                CheckboxListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Revitalisasi'),
-                  value: allowed.contains('revitalisasi'),
-                  onChanged: (v) => setDlg(
-                    () => v == true
-                        ? allowed.add('revitalisasi')
-                        : allowed.remove('revitalisasi'),
                   ),
-                ),
-                CheckboxListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Rehabilitasi'),
-                  value: allowed.contains('rehabilitasi'),
-                  onChanged: (v) => setDlg(
-                    () => v == true
-                        ? allowed.add('rehabilitasi')
-                        : allowed.remove('rehabilitasi'),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('0 50 100'),
+                    value: allowed.contains('0_50_100'),
+                    onChanged: (v) => setDlg(
+                      () => v == true
+                          ? allowed.add('0_50_100')
+                          : allowed.remove('0_50_100'),
+                    ),
                   ),
-                ),
-                CheckboxListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Menu Custom'),
-                  value: allowed.contains('custom'),
-                  onChanged: (v) => setDlg(
-                    () => v == true
-                        ? allowed.add('custom')
-                        : allowed.remove('custom'),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Menu Custom'),
+                    value: allowed.contains('custom'),
+                    onChanged: (v) => setDlg(
+                      () => v == true
+                          ? allowed.add('custom')
+                          : allowed.remove('custom'),
+                    ),
                   ),
-                ),
-                SwitchListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Status Akun Aktif'),
-                  value: active,
-                  onChanged: (v) => setDlg(() => active = v),
-                ),
-              ],
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Status Akun Aktif'),
+                    value: active,
+                    onChanged: (v) => setDlg(() => active = v),
+                  ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Simpan'),
-            ),
-          ],
-        );
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Batal'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Simpan'),
+              ),
+            ],
+          );
         },
       ),
     );
@@ -1087,13 +1450,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         titleSpacing: 10,
         title: InkWell(
           borderRadius: BorderRadius.circular(10),
-          onTap: () => showUserProfileBiodataDialog(
-            context,
-            user,
-            isCloudConnected: hasCloud,
-            extraInfo:
-                '${s.localUsers.length} akun • ${s.cloudSubmissions.length} laporan masuk',
-          ),
+          onTap: () async {
+            await showUserProfileBiodataDialog(
+              context,
+              user,
+              isCloudConnected: hasCloud,
+              store: s,
+              extraInfo:
+                  '${s.localUsers.length} akun • ${s.cloudSubmissions.length} laporan masuk',
+            );
+            if (mounted) setState(() {});
+          },
           child: Row(
             children: [
               UserAvatar(user: user, radius: 17),
@@ -1115,7 +1482,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                       '${user?.displayName ?? (isSuper ? 'Superadmin' : 'Administrator')} (Biodata)',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11, color: Colors.white70),
+                      style:
+                          const TextStyle(fontSize: 11, color: Colors.white70),
                     ),
                   ],
                 ),
@@ -1167,7 +1535,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           unselectedLabelColor: Colors.white70,
           indicatorColor: Colors.amberAccent,
           labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-          labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          labelStyle:
+              const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
           tabs: [
             Tab(
               icon: Badge(
@@ -1347,7 +1716,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               if (_unreadSubmissionIds.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   decoration: BoxDecoration(
                     color: Colors.amber.shade50,
                     borderRadius: BorderRadius.circular(10),
@@ -1379,7 +1749,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           });
                           s.saveAuthConfig();
                         },
-                        child: const Text('Tandai Dibaca', style: TextStyle(fontSize: 11.5)),
+                        child: const Text('Tandai Dibaca',
+                            style: TextStyle(fontSize: 11.5)),
                       ),
                     ],
                   ),
@@ -1391,7 +1762,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 const SizedBox(height: 8),
                 ConstrainedBox(
                   constraints: BoxConstraints(
-                    maxHeight: (MediaQuery.of(context).size.height * 0.42).clamp(180.0, 360.0),
+                    maxHeight: (MediaQuery.of(context).size.height * 0.42)
+                        .clamp(180.0, 360.0),
                   ),
                   child: Scrollbar(
                     controller: _monitoringScrollCtrl,
@@ -1415,7 +1787,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           if (sentUsers.isEmpty)
                             Text(
                               'Belum ada pelaksana yang mengirim data hari ini.',
-                              style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                              style: TextStyle(
+                                  fontSize: 11.5, color: Colors.grey.shade600),
                             )
                           else
                             Wrap(
@@ -1426,7 +1799,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   ActionChip(
                                     visualDensity: VisualDensity.compact,
                                     backgroundColor: Colors.green.shade50,
-                                    side: BorderSide(color: Colors.green.shade300),
+                                    side: BorderSide(
+                                        color: Colors.green.shade300),
                                     avatar: Icon(
                                       Icons.check_circle_rounded,
                                       size: 15,
@@ -1458,7 +1832,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           if (missingUsers.isEmpty)
                             Text(
                               'Semua pelaksana aktif sudah mengirim data hari ini.',
-                              style: TextStyle(fontSize: 11.5, color: Colors.green.shade700),
+                              style: TextStyle(
+                                  fontSize: 11.5, color: Colors.green.shade700),
                             )
                           else
                             Wrap(
@@ -1469,7 +1844,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   ActionChip(
                                     visualDensity: VisualDensity.compact,
                                     backgroundColor: Colors.red.shade50,
-                                    side: BorderSide(color: Colors.red.shade200),
+                                    side:
+                                        BorderSide(color: Colors.red.shade200),
                                     avatar: Icon(
                                       Icons.schedule_rounded,
                                       size: 15,
@@ -1482,12 +1858,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                         color: Colors.red.shade900,
                                       ),
                                     ),
-                                    onPressed: () => showUserProfileBiodataDialog(
+                                    onPressed: () =>
+                                        showUserProfileBiodataDialog(
                                       context,
                                       u,
-                                      isCloudConnected:
-                                          s.sheetsService.isValidUrl(s.appsScriptUrl),
-                                      extraInfo: 'Status hari ini: Belum mengirim laporan',
+                                      isCloudConnected: s.sheetsService
+                                          .isValidUrl(s.appsScriptUrl),
+                                      store: s,
+                                      extraInfo:
+                                          'Status hari ini: Belum mengirim laporan',
                                     ),
                                   ),
                               ],
@@ -1498,18 +1877,22 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                               style: FilledButton.styleFrom(
                                 backgroundColor: Colors.blue.shade50,
                                 foregroundColor: const Color(0xFF0B3C7D),
-                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 20, vertical: 8),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(20),
                                   side: BorderSide(color: Colors.blue.shade200),
                                 ),
                               ),
-                              icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
+                              icon: const Icon(Icons.keyboard_arrow_up_rounded,
+                                  size: 20),
                               label: const Text(
                                 'Tutup Monitoring',
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 12),
                               ),
-                              onPressed: () => setState(() => _showMonitoringCard = false),
+                              onPressed: () =>
+                                  setState(() => _showMonitoringCard = false),
                             ),
                           ),
                           const SizedBox(height: 6),
@@ -1524,6 +1907,174 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         ),
       ),
     );
+  }
+
+  Widget _buildMergedStatusCard() {
+    return Card(
+      color: const Color(0xFFF0FDF4),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0xFF86EFAC), width: 1.2),
+      ),
+      child: const ListTile(
+        leading:
+            Icon(Icons.verified_rounded, color: Color(0xFF16A34A), size: 28),
+        title: Text(
+          'Spreadsheet Resmi: "Siteengineer" (Tersinkron)',
+          style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13.5,
+              color: Color(0xFF14532D)),
+        ),
+        subtitle: Text(
+          'Seluruh data terpusat di satu spreadsheet master resmi "Siteengineer". Tidak ada duplikasi data.',
+          style: TextStyle(fontSize: 11.5, color: Color(0xFF166534)),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOrganizeDriveCard() {
+    return Card(
+      elevation: 0,
+      color: const Color(0xFFEFF6FF),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0xFF93C5FD), width: 1.2),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.drive_file_move_rounded,
+                    color: Color(0xFF1D4ED8), size: 24),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Penyusunan Rapi Folder Google Drive',
+                    style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13.5,
+                        color: Color(0xFF1E3A8A)),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Otomatis menyusun seluruh folder dan berkas lama di Google Drive ke struktur bertingkat yang rapi:\n'
+              'LaporanHarian > Revitalisasi / Rehabilitasi / Custom > Hari, Tanggal > User > Dokumen / Foto.',
+              style: TextStyle(fontSize: 11.5, color: Color(0xFF1E40AF)),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF1D4ED8),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+              icon: const Icon(Icons.cleaning_services_rounded, size: 18),
+              label: const Text('Rapikan Folder Drive Sekarang',
+                  style:
+                      TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
+              onPressed: _organizeGoogleDriveFolders,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _organizeGoogleDriveFolders() async {
+    if (!s.sheetsService.isValidUrl(s.appsScriptUrl)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('URL Google Apps Script belum terpasang.')),
+      );
+      return;
+    }
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rapikan Folder Google Drive?'),
+        content: const Text(
+          'Sistem akan memindahkan seluruh folder lama yang berantakan di Google Drive ke struktur resmi bertingkat:\n\n'
+          'LaporanHarian > [Program] > [Tanggal] > [User] > [Dokumen / Foto]\n\n'
+          'Seluruh foto dan berkas laporan tetap utuh dan aman.',
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Ya, Rapikan')),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => const AlertDialog(
+        content: Row(
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(width: 16),
+            Expanded(
+                child: Text('Sedang menyusun dan merapikan Google Drive...')),
+          ],
+        ),
+      ),
+    );
+
+    final res = await s.sheetsService.organizeDriveFolders(s.appsScriptUrl);
+    if (mounted) Navigator.pop(context);
+
+    if (!mounted) return;
+    if (res.ok) {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.check_circle_rounded, color: Colors.green),
+              SizedBox(width: 8),
+              Text('Drive Berhasil Dirapikan!'),
+            ],
+          ),
+          content: Text(res.message.isNotEmpty
+              ? res.message
+              : (res.data ??
+                  'Seluruh folder Google Drive telah berhasil disusun rapi!')),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Tutup'),
+            ),
+          ],
+        ),
+      );
+    } else {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Perhatian'),
+          content: Text(res.message.isNotEmpty
+              ? res.message
+              : 'Gagal merapikan Google Drive. Pastikan script Code.gs terbaru telah disimpan di Apps Script spreadsheet.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Tutup')),
+          ],
+        ),
+      );
+    }
   }
 
   Widget _buildSubmissionsTab() {
@@ -1621,7 +2172,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.cloud_queue_rounded, size: 52, color: Colors.grey),
+                        const Icon(Icons.cloud_queue_rounded,
+                            size: 52, color: Colors.grey),
                         const SizedBox(height: 10),
                         Text(
                           s.sheetsService.isValidUrl(s.appsScriptUrl)
@@ -1645,14 +2197,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   itemCount: filtered.length,
                   itemBuilder: (_, i) {
                     final sub = filtered[i];
-                    final isToday = _isSameLocalDay(sub.updatedAt, DateTime.now());
+                    final isToday =
+                        _isSameLocalDay(sub.updatedAt, DateTime.now());
                     final isUnread = _unreadSubmissionIds.contains(sub.id);
                     return Card(
                       margin: const EdgeInsets.only(bottom: 10),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                         side: isUnread
-                            ? BorderSide(color: Colors.amber.shade600, width: 1.4)
+                            ? BorderSide(
+                                color: Colors.amber.shade600, width: 1.4)
                             : BorderSide.none,
                       ),
                       child: Padding(
@@ -1660,32 +2214,40 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                Chip(
-                                  label: Text(
-                                    sub.programName,
-                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: Colors.blue.shade50,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                        color: Colors.blue.shade200, width: 0.8),
                                   ),
-                                  visualDensity: VisualDensity.compact,
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
                                   child: Text(
-                                    sub.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                    sub.programName.toUpperCase(),
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.blue.shade900,
+                                    ),
                                   ),
                                 ),
-                                if (sub.title.contains('Susulan') || sub.summary.contains('SUSULAN'))
+                                if (sub.title.contains('Susulan') ||
+                                    sub.summary.contains('SUSULAN'))
                                   Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                    margin: const EdgeInsets.only(right: 4),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 7, vertical: 3),
                                     decoration: BoxDecoration(
                                       color: Colors.orange.shade100,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(color: Colors.orange.shade400, width: 0.8),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                          color: Colors.orange.shade400,
+                                          width: 0.8),
                                     ),
                                     child: Text(
                                       'TERLAMBAT / SUSULAN',
@@ -1698,17 +2260,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   ),
                                 if (isUnread || isToday)
                                   Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 7, vertical: 3),
                                     decoration: BoxDecoration(
                                       color: isUnread
                                           ? Colors.amber.shade100
                                           : Colors.green.shade100,
-                                      borderRadius: BorderRadius.circular(8),
+                                      borderRadius: BorderRadius.circular(6),
                                     ),
                                     child: Text(
                                       isUnread ? 'BARU' : 'HARI INI',
                                       style: TextStyle(
-                                        fontSize: 10,
+                                        fontSize: 9.5,
                                         fontWeight: FontWeight.bold,
                                         color: isUnread
                                             ? Colors.amber.shade900
@@ -1718,6 +2281,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   ),
                               ],
                             ),
+                            const SizedBox(height: 6),
+                            Text(
+                              sub.title,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14.5),
+                            ),
                             const SizedBox(height: 4),
                             Text(
                               'Oleh: ${sub.displayName} (@${sub.username}) • Minggu ${sub.weekNumber}',
@@ -1725,8 +2295,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                             ),
                             Text(
                               'Update: ${sub.updatedAt.toLocal().toString().substring(0, 16)} • ${sub.totalPhotos} foto tersinkron',
-                              style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                              style: TextStyle(
+                                  fontSize: 11.5, color: Colors.grey.shade600),
                             ),
+                            if (sub.deviceId.isNotEmpty ||
+                                sub.deviceName.isNotEmpty)
+                              Text(
+                                'Perangkat: ${CloudSubmission.formatDeviceOriginLabel(deviceName: sub.deviceName, deviceId: sub.deviceId, currentDeviceId: s.currentDeviceId)}',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.deepOrange.shade800,
+                                    fontWeight: FontWeight.w500),
+                              ),
                             if (sub.summary.isNotEmpty) ...[
                               const SizedBox(height: 3),
                               Text(
@@ -1749,7 +2329,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                     ActionChip(
                                       visualDensity: VisualDensity.compact,
                                       backgroundColor: Colors.green.shade50,
-                                      side: BorderSide(color: Colors.green.shade300),
+                                      side: BorderSide(
+                                          color: Colors.green.shade300),
                                       avatar: Icon(
                                         Icons.folder_rounded,
                                         size: 15,
@@ -1777,11 +2358,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                         );
                                       },
                                     ),
-                                  for (final entry in sub.reportFileUrls.entries)
+                                  for (final entry
+                                      in sub.reportFileUrls.entries)
                                     ActionChip(
                                       visualDensity: VisualDensity.compact,
                                       backgroundColor: Colors.blue.shade50,
-                                      side: BorderSide(color: Colors.blue.shade200),
+                                      side: BorderSide(
+                                          color: Colors.blue.shade200),
                                       avatar: Icon(
                                         entry.key.toLowerCase().endsWith('.pdf')
                                             ? Icons.picture_as_pdf_rounded
@@ -1820,31 +2403,48 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 runSpacing: 6,
                                 children: [
                                   OutlinedButton.icon(
-                                    onPressed: () => _confirmDeleteSubmission(sub),
+                                    onPressed: () => openSubmissionPhotoGallery(
+                                        context, s, sub),
+                                    icon: const Icon(
+                                        Icons.photo_library_outlined,
+                                        size: 17),
+                                    label: const Text('Foto HD'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: () =>
+                                        _confirmDeleteSubmission(sub),
                                     style: OutlinedButton.styleFrom(
                                       foregroundColor: Colors.red.shade700,
-                                      side: BorderSide(color: Colors.red.shade200),
+                                      side: BorderSide(
+                                          color: Colors.red.shade200),
                                     ),
-                                    icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                                    icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 16),
                                     label: const Text('Hapus'),
                                   ),
                                   OutlinedButton.icon(
-                                    onPressed: () => _editSubmissionInfoDialog(sub),
+                                    onPressed: () =>
+                                        _editSubmissionInfoDialog(sub),
                                     style: OutlinedButton.styleFrom(
                                       foregroundColor: Colors.indigo.shade800,
-                                      side: BorderSide(color: Colors.indigo.shade200),
+                                      side: BorderSide(
+                                          color: Colors.indigo.shade200),
                                     ),
-                                    icon: const Icon(Icons.edit_note_rounded, size: 17),
+                                    icon: const Icon(Icons.edit_note_rounded,
+                                        size: 17),
                                     label: const Text('Ubah Info'),
                                   ),
                                   OutlinedButton.icon(
                                     onPressed: () => _openSubmissionEditor(sub),
-                                    icon: const Icon(Icons.rate_review_outlined, size: 17),
+                                    icon: const Icon(Icons.rate_review_outlined,
+                                        size: 17),
                                     label: const Text('Buka & Periksa'),
                                   ),
                                   FilledButton.icon(
                                     onPressed: () => _exportSubmission(sub),
-                                    icon: const Icon(Icons.download_rounded, size: 17),
+                                    icon: const Icon(Icons.download_rounded,
+                                        size: 17),
                                     label: const Text('Excel / PDF'),
                                   ),
                                 ],
@@ -1876,146 +2476,156 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 84),
-        children: [
-          if (pendingUsers.isNotEmpty) ...[
-            Card(
-              color: Colors.orange.shade50,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: BorderSide(color: Colors.orange.shade300),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.hourglass_top_rounded, color: Colors.orange.shade800),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Menunggu Persetujuan Superadmin (${pendingUsers.length})',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: Colors.orange.shade900,
-                              fontSize: 13.5,
+          children: [
+            if (pendingUsers.isNotEmpty) ...[
+              Card(
+                color: Colors.orange.shade50,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(color: Colors.orange.shade300),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.hourglass_top_rounded,
+                              color: Colors.orange.shade800),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Menunggu Persetujuan Superadmin (${pendingUsers.length})',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: Colors.orange.shade900,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      for (final u in pendingUsers)
+                        Card(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          child: ListTile(
+                            leading: UserAvatar(user: u, radius: 20),
+                            title: Text(
+                              '${u.displayName} (@${u.username})',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 13.5),
+                            ),
+                            subtitle: const Text(
+                              'Permintaan akun baru • Role: USER',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                FilledButton.icon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: Colors.green.shade700,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 6),
+                                  ),
+                                  icon:
+                                      const Icon(Icons.check_rounded, size: 16),
+                                  label: const Text('ACC',
+                                      style: TextStyle(fontSize: 12)),
+                                  onPressed: () async {
+                                    u.active = true;
+                                    setState(() {
+                                      _busy = true;
+                                      _busyMsg =
+                                          'Menyetujui akun @${u.username}...';
+                                    });
+                                    final r = await s.upsertUser(u);
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _busy = false;
+                                      _busyMsg = '';
+                                    });
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          r.ok
+                                              ? 'Akun @${u.username} disetujui & aktif!'
+                                              : r.message,
+                                        ),
+                                        backgroundColor: Colors.green.shade700,
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const SizedBox(width: 4),
+                                IconButton(
+                                  tooltip: 'Tolak & Hapus',
+                                  icon: const Icon(Icons.close_rounded,
+                                      color: Colors.red),
+                                  onPressed: () async {
+                                    await s.removeUser(u.id);
+                                    if (mounted) setState(() {});
+                                  },
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    for (final u in pendingUsers)
-                      Card(
-                        margin: const EdgeInsets.only(bottom: 6),
-                        child: ListTile(
-                          leading: UserAvatar(user: u, radius: 20),
-                          title: Text(
-                            '${u.displayName} (@${u.username})',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
-                          ),
-                          subtitle: const Text(
-                            'Permintaan akun baru • Role: USER',
-                            style: TextStyle(fontSize: 11.5),
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              FilledButton.icon(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: Colors.green.shade700,
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                ),
-                                icon: const Icon(Icons.check_rounded, size: 16),
-                                label: const Text('ACC', style: TextStyle(fontSize: 12)),
-                                onPressed: () async {
-                                  u.active = true;
-                                  setState(() {
-                                    _busy = true;
-                                    _busyMsg = 'Menyetujui akun @${u.username}...';
-                                  });
-                                  final r = await s.upsertUser(u);
-                                  if (!mounted) return;
-                                  setState(() {
-                                    _busy = false;
-                                    _busyMsg = '';
-                                  });
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        r.ok
-                                            ? 'Akun @${u.username} disetujui & aktif!'
-                                            : r.message,
-                                      ),
-                                      backgroundColor: Colors.green.shade700,
-                                    ),
-                                  );
-                                },
-                              ),
-                              const SizedBox(width: 4),
-                              IconButton(
-                                tooltip: 'Tolak & Hapus',
-                                icon: const Icon(Icons.close_rounded, color: Colors.red),
-                                onPressed: () async {
-                                  await s.removeUser(u.id);
-                                  if (mounted) setState(() {});
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
-          for (final u in activeUsers)
-            Card(
-              child: ListTile(
-                leading: InkWell(
-                  borderRadius: BorderRadius.circular(24),
-                  onTap: () => showUserProfileBiodataDialog(
-                    context,
-                    u,
-                    isCloudConnected: s.sheetsService.isValidUrl(s.appsScriptUrl),
+                    ],
                   ),
-                  child: UserAvatar(user: u, radius: 22),
-                ),
-                title: Text(
-                  '${u.displayName} (${u.username})',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  'Mode: ${u.role.toUpperCase()} • Pass: ${u.password} • Status: ${u.active ? 'Aktif' : 'Nonaktif'}\nAkses: ${u.allowedPrograms.join(', ')}',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                isThreeLine: true,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.edit_outlined),
-                      onPressed: () => _showUserEditor(existing: u),
-                    ),
-                    if (u.username != 'admin' && u.username != 'superadmin')
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline, color: Colors.red),
-                        onPressed: () async {
-                          await s.removeUser(u.id);
-                          if (mounted) setState(() {});
-                        },
-                      ),
-                  ],
                 ),
               ),
-            ),
-        ],
+              const SizedBox(height: 10),
+            ],
+            for (final u in activeUsers)
+              Card(
+                child: ListTile(
+                  leading: InkWell(
+                    borderRadius: BorderRadius.circular(24),
+                    onTap: () => showUserProfileBiodataDialog(
+                      context,
+                      u,
+                      isCloudConnected:
+                          s.sheetsService.isValidUrl(s.appsScriptUrl),
+                      store: s,
+                    ),
+                    child: UserAvatar(user: u, radius: 22),
+                  ),
+                  title: Text(
+                    '${u.displayName} (${u.username})',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text(
+                    'Mode: ${u.role.toUpperCase()} • Pass: ${u.password} • Status: ${u.active ? 'Aktif' : 'Nonaktif'}\nAkses: ${u.allowedPrograms.join(', ')}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  isThreeLine: true,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined),
+                        onPressed: () => _showUserEditor(existing: u),
+                      ),
+                      if (u.username != 'admin' && u.username != 'superadmin')
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline,
+                              color: Colors.red),
+                          onPressed: () async {
+                            await s.removeUser(u.id);
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
   }
 
   Widget _buildPrototypeCard() {
@@ -2034,13 +2644,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         ),
         title: const Text(
           'Uji Prototype: Simulasi Kirim Laporan',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Color(0xFF1E3A8A)),
+          style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13.5,
+              color: Color(0xFF1E3A8A)),
         ),
         subtitle: const Text(
           'Simulasi end-to-end: User kirim laporan ➔ Cloud sync ➔ Admin menerima & terima notifikasi pop-up.',
           style: TextStyle(fontSize: 11.5, color: Color(0xFF334155)),
         ),
-        trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16, color: Color(0xFF1D4ED8)),
+        trailing: const Icon(Icons.arrow_forward_ios_rounded,
+            size: 16, color: Color(0xFF1D4ED8)),
         onTap: () {
           Navigator.push(
             context,
@@ -2061,12 +2675,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       return ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          _buildMergedStatusCard(),
+          _buildOrganizeDriveCard(),
           _buildPrototypeCard(),
           Card(
             child: ListTile(
               leading: Icon(
                 hasSheet ? Icons.check_circle_rounded : Icons.cloud_off_rounded,
-                color: hasSheet ? Colors.green.shade700 : Colors.orange.shade700,
+                color:
+                    hasSheet ? Colors.green.shade700 : Colors.orange.shade700,
               ),
               title: const Text('Status Google Spreadsheet'),
               subtitle: Text(
@@ -2103,6 +2720,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        _buildMergedStatusCard(),
+        _buildOrganizeDriveCard(),
         _buildPrototypeCard(),
         Card(
           child: Padding(
@@ -2134,7 +2753,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                       children: [
                         IconButton(
                           tooltip: 'Tempel dari Clipboard',
-                          icon: const Icon(Icons.content_paste_rounded, size: 19),
+                          icon:
+                              const Icon(Icons.content_paste_rounded, size: 19),
                           onPressed: () async {
                             final data = await Clipboard.getData('text/plain');
                             final pasted = s.sheetsService
@@ -2264,7 +2884,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 TextField(
                   controller: _fbAuthCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Firebase Database Secret / Auth Token (opsional)',
+                    labelText:
+                        'Firebase Database Secret / Auth Token (opsional)',
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.vpn_key_outlined),
                   ),
@@ -2281,7 +2902,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           if (!s.isFirebaseConfigured) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
-                                content: Text('URL Firebase dikosongkan / tidak valid.'),
+                                content: Text(
+                                    'URL Firebase dikosongkan / tidak valid.'),
                               ),
                             );
                             return;
@@ -2397,7 +3019,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         if (!mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Script Code.gs (lengkap dengan fitur format tabel rapi) berhasil disalin!'),
+                            content: Text(
+                                'Script Code.gs (lengkap dengan fitur format tabel rapi) berhasil disalin!'),
                             backgroundColor: Colors.green,
                           ),
                         );
@@ -2414,7 +3037,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         final url = s.appsScriptUrl.trim();
                         if (!s.sheetsService.isValidUrl(url)) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Harap simpan URL Web App Google Spreadsheet terlebih dahulu.')),
+                            const SnackBar(
+                                content: Text(
+                                    'Harap simpan URL Web App Google Spreadsheet terlebih dahulu.')),
                           );
                           return;
                         }
@@ -2422,7 +3047,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           _busy = true;
                           _busyMsg = 'Merapikan seluruh tabel Spreadsheet...';
                         });
-                        final res = await s.sheetsService.formatSpreadsheet(url);
+                        final res =
+                            await s.sheetsService.formatSpreadsheet(url);
                         if (!mounted) return;
                         setState(() => _busy = false);
                         showDialog(
@@ -2431,11 +3057,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                             title: Row(
                               children: [
                                 Icon(
-                                  res.ok ? Icons.check_circle_rounded : Icons.info_outline_rounded,
+                                  res.ok
+                                      ? Icons.check_circle_rounded
+                                      : Icons.info_outline_rounded,
                                   color: res.ok ? Colors.green : Colors.blue,
                                 ),
                                 const SizedBox(width: 8),
-                                Text(res.ok ? 'Spreadsheet Dirapikan!' : 'Panduan Format Tabel'),
+                                Text(res.ok
+                                    ? 'Spreadsheet Dirapikan!'
+                                    : 'Panduan Format Tabel'),
                               ],
                             ),
                             content: SingleChildScrollView(
@@ -2443,13 +3073,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 res.ok
                                     ? res.message
                                     : 'Untuk merapikan tampilan tabel di Google Spreadsheet Anda secara instan:\n\n'
-                                      '1. Klik tombol "Salin Kode Script Code.gs"\n'
-                                      '2. Buka spreadsheet Siteengineer di browser Chrome Anda\n'
-                                      '3. Klik menu Ekstensi -> Apps Script\n'
-                                      '4. Hapus isi Code.gs dan tempel kode baru yang disalin\n'
-                                      '5. Klik ikon Simpan (Save) dan Deploy (Kelola Deployment -> Edit -> Versi Baru -> Terapkan).\n\n'
-                                      '✨ Di Google Spreadsheet akan otomatis muncul menu "⚡ Site Engineer" di atas, cukup klik "✨ Rapikan & Format Semua Tabel" untuk merapikan seluruh kolom dan baris!',
-                                style: const TextStyle(fontSize: 13, height: 1.45),
+                                        '1. Klik tombol "Salin Kode Script Code.gs"\n'
+                                        '2. Buka spreadsheet Siteengineer di browser Chrome Anda\n'
+                                        '3. Klik menu Ekstensi -> Apps Script\n'
+                                        '4. Hapus isi Code.gs dan tempel kode baru yang disalin\n'
+                                        '5. Klik ikon Simpan (Save) dan Deploy (Kelola Deployment -> Edit -> Versi Baru -> Terapkan).\n\n'
+                                        '✨ Di Google Spreadsheet akan otomatis muncul menu "⚡ Site Engineer" di atas, cukup klik "✨ Rapikan & Format Semua Tabel" untuk merapikan seluruh kolom dan baris!',
+                                style:
+                                    const TextStyle(fontSize: 13, height: 1.45),
                               ),
                             ),
                             actions: [

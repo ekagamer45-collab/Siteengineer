@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -52,8 +53,8 @@ class _CustomReportScreenState extends State<CustomReportScreen>
     if (!mounted) return;
     if (widget.store.historyRevision != _lastRev) {
       _reloadFromStore();
-      setState(() {});
     }
+    setState(() {});
   }
 
   @override
@@ -723,7 +724,7 @@ class _CustomReportScreenState extends State<CustomReportScreen>
                   label: label,
                   onTakeCamera: () => _openCamera(idx),
                   onDelete: () {
-                    if (file.existsSync()) file.deleteSync();
+                    unawaited(widget.store.deleteSlotPhotoFromDir(_photoDir, slotId));
                     _data.photoMeta.remove(slotId);
                     _save();
                   },

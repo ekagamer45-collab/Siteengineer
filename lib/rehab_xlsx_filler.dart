@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'image_scale.dart';
@@ -14,6 +15,7 @@ class _SheetData {
   final List<double> colWidths = [];
   final List<String> merges = [];
   final List<_SheetPic> pics = [];
+  final Map<int, double> rowHeights = {};
 
   void setText(int r, int c, String val, {int style = 0}) {
     cells['${_colRef(c)}$r'] = _CellVal(val, isNum: false, style: style);
@@ -21,6 +23,10 @@ class _SheetData {
 
   void setNum(int r, int c, num val, {int style = 0}) {
     cells['${_colRef(c)}$r'] = _CellVal(val, isNum: true, style: style);
+  }
+
+  void setRowHeight(int r, double height) {
+    rowHeights[r] = height;
   }
 
   void merge(int startR, int startC, int endR, int endC) {
@@ -90,7 +96,7 @@ class RehabXlsxFiller {
     final photoPaths = <String, String>{};
     for (var i = 0; i < 7 && i < p.days.length; i++) {
       if (singleDayIndex != null && i != singleDayIndex) continue;
-      for (var s = 0; s < 6; s++) {
+      for (var s = 0; s < p.photoLabels.length; s++) {
         final slotId = 'rehab_H${i + 1}_${s + 1}';
         final path = '$photoDir/$slotId.jpg';
         if (File(path).existsSync()) {
@@ -131,11 +137,23 @@ class RehabXlsxFiller {
   static _SheetData _buildRekapSheet(RehabProject p) {
     final sh = _SheetData('Rekapitulasi');
     sh.colWidths.addAll([8, 46, 16, 16, 16, 16, 18]);
-    sh.setText(1, 1, 'REKAPITULASI KEMAJUAN FISIK PEKERJAAN - MINGGU KE-${p.minggu}', style: 1);
+    sh.setText(
+        1, 1, 'REKAPITULASI KEMAJUAN FISIK PEKERJAAN - MINGGU KE-${p.minggu}',
+        style: 1);
     sh.setText(2, 1, 'Pekerjaan: ${p.namaPekerjaan}', style: 2);
-    sh.setText(3, 1, 'Lokasi: ${p.lokasi} | No. SPK: ${p.nomorSpk} | Kontrak: ${p.nilaiKontrak}', style: 0);
+    sh.setText(3, 1,
+        'Lokasi: ${p.lokasi} | No. SPK: ${p.nomorSpk} | Kontrak: ${p.nilaiKontrak}',
+        style: 0);
 
-    final headers = ['NO', 'URAIAN PEKERJAAN', 'BOBOT (%)', 'S/D M. LALU (%)', 'MINGGU INI (%)', 'S/D M. INI (%)', 'KETERANGAN'];
+    final headers = [
+      'NO',
+      'URAIAN PEKERJAAN',
+      'BOBOT (%)',
+      'S/D M. LALU (%)',
+      'MINGGU INI (%)',
+      'S/D M. INI (%)',
+      'KETERANGAN'
+    ];
     for (var c = 0; c < headers.length; c++) {
       sh.setText(5, c + 1, headers[c], style: 3);
     }
@@ -151,37 +169,52 @@ class RehabXlsxFiller {
     for (final sec in p.sections) {
       sh.setText(r, 1, sec.code, style: 4);
       sh.setText(r, 2, sec.title, style: 4);
-      sh.setNum(r, 3, double.parse(sec.bobotTotal.toStringAsFixed(2)), style: 4);
-      sh.setNum(r, 4, double.parse(sec.sdMingguLalu.toStringAsFixed(2)), style: 4);
+      sh.setNum(r, 3, double.parse(sec.bobotTotal.toStringAsFixed(2)),
+          style: 4);
+      sh.setNum(r, 4, double.parse(sec.sdMingguLalu.toStringAsFixed(2)),
+          style: 4);
       sh.setNum(r, 5, double.parse(sec.mingguIni.toStringAsFixed(2)), style: 4);
-      sh.setNum(r, 6, double.parse(sec.sdMingguIni.toStringAsFixed(2)), style: 4);
+      sh.setNum(r, 6, double.parse(sec.sdMingguIni.toStringAsFixed(2)),
+          style: 4);
       sh.setText(r, 7, statusText(sec.bobotTotal, sec.sdMingguIni), style: 4);
       r++;
       for (final sub in sec.subSections) {
         if (sub.title == sec.title && sec.subSections.length == 1) continue;
         sh.setText(r, 1, sub.code, style: 5);
         sh.setText(r, 2, sub.title, style: 5);
-        sh.setNum(r, 3, double.parse(sub.bobotRencana.toStringAsFixed(2)), style: 5);
-        sh.setNum(r, 4, double.parse(sub.sdMingguLalu.toStringAsFixed(2)), style: 5);
-        sh.setNum(r, 5, double.parse(sub.mingguIni.toStringAsFixed(2)), style: 5);
-        sh.setNum(r, 6, double.parse(sub.sdMingguIni.toStringAsFixed(2)), style: 5);
-        sh.setText(r, 7, statusText(sub.bobotRencana, sub.sdMingguIni), style: 5);
+        sh.setNum(r, 3, double.parse(sub.bobotRencana.toStringAsFixed(2)),
+            style: 5);
+        sh.setNum(r, 4, double.parse(sub.sdMingguLalu.toStringAsFixed(2)),
+            style: 5);
+        sh.setNum(r, 5, double.parse(sub.mingguIni.toStringAsFixed(2)),
+            style: 5);
+        sh.setNum(r, 6, double.parse(sub.sdMingguIni.toStringAsFixed(2)),
+            style: 5);
+        sh.setText(r, 7, statusText(sub.bobotRencana, sub.sdMingguIni),
+            style: 5);
         r++;
       }
     }
 
     sh.setText(r, 2, 'TOTAL KEMAJUAN FISIK', style: 3);
-    sh.setNum(r, 3, double.parse(p.totalBobotKontrak.toStringAsFixed(2)), style: 3);
-    sh.setNum(r, 4, double.parse(p.totalSdMingguLalu.toStringAsFixed(2)), style: 3);
-    sh.setNum(r, 5, double.parse(p.totalMingguIni.toStringAsFixed(2)), style: 3);
-    sh.setNum(r, 6, double.parse(p.totalSdMingguIni.toStringAsFixed(2)), style: 3);
+    sh.setNum(r, 3, double.parse(p.totalBobotKontrak.toStringAsFixed(2)),
+        style: 3);
+    sh.setNum(r, 4, double.parse(p.totalSdMingguLalu.toStringAsFixed(2)),
+        style: 3);
+    sh.setNum(r, 5, double.parse(p.totalMingguIni.toStringAsFixed(2)),
+        style: 3);
+    sh.setNum(r, 6, double.parse(p.totalSdMingguIni.toStringAsFixed(2)),
+        style: 3);
     sh.setText(r, 7, '', style: 3);
     r += 2;
     sh.setText(r, 2, 'Prestasi Fisik yang Dicapai (%)', style: 2);
-    sh.setNum(r, 3, double.parse(p.totalSdMingguIni.toStringAsFixed(2)), style: 2);
+    sh.setNum(r, 3, double.parse(p.totalSdMingguIni.toStringAsFixed(2)),
+        style: 2);
     r++;
     sh.setText(r, 2, 'Rencana Fisik Menurut Time Schedule (%)', style: 2);
-    sh.setNum(r, 3, double.parse(p.rencanaKumulatifSampai(p.minggu).toStringAsFixed(2)), style: 2);
+    sh.setNum(r, 3,
+        double.parse(p.rencanaKumulatifSampai(p.minggu).toStringAsFixed(2)),
+        style: 2);
     r++;
     sh.setText(r, 2, 'Deviasi (+/- %)', style: 2);
     sh.setNum(r, 3, double.parse(p.deviasi.toStringAsFixed(2)), style: 2);
@@ -209,7 +242,8 @@ class RehabXlsxFiller {
       for (final sub in sec.subSections) {
         sh.setText(r, 1, sub.code.isNotEmpty ? sub.code : sec.code, style: 5);
         sh.setText(r, 2, sub.title, style: 5);
-        sh.setNum(r, 3, double.parse(sub.bobotRencana.toStringAsFixed(2)), style: 5);
+        sh.setNum(r, 3, double.parse(sub.bobotRencana.toStringAsFixed(2)),
+            style: 5);
         for (var w = 0; w < totalW; w++) {
           final v = w < sub.weeklyPlan.length ? sub.weeklyPlan[w] : 0.0;
           if (v > 0) {
@@ -224,24 +258,30 @@ class RehabXlsxFiller {
     }
 
     sh.setText(r, 2, 'RENCANA MINGGUAN (%)', style: 4);
-    sh.setNum(r, 3, double.parse(p.totalBobotKontrak.toStringAsFixed(2)), style: 4);
+    sh.setNum(r, 3, double.parse(p.totalBobotKontrak.toStringAsFixed(2)),
+        style: 4);
     for (var w = 1; w <= totalW; w++) {
-      sh.setNum(r, 3 + w, double.parse(p.rencanaMingguanKe(w).toStringAsFixed(2)), style: 4);
+      sh.setNum(
+          r, 3 + w, double.parse(p.rencanaMingguanKe(w).toStringAsFixed(2)),
+          style: 4);
     }
     sh.setText(r, 4 + totalW, 'Mingguan', style: 4);
     r++;
     sh.setText(r, 2, 'RENCANA KOMULATIF MINGGUAN (%)', style: 3);
     sh.setNum(r, 3, 100.0, style: 3);
     for (var w = 0; w < totalW; w++) {
-      sh.setNum(r, 4 + w, double.parse(cumPlan[w].toStringAsFixed(2)), style: 3);
+      sh.setNum(r, 4 + w, double.parse(cumPlan[w].toStringAsFixed(2)),
+          style: 3);
     }
     sh.setText(r, 4 + totalW, 'Kurva Plan', style: 3);
     r++;
     sh.setText(r, 2, 'REALISASI KOMULATIF MINGGUAN (%)', style: 4);
-    sh.setNum(r, 3, double.parse(p.totalSdMingguIni.toStringAsFixed(2)), style: 4);
+    sh.setNum(r, 3, double.parse(p.totalSdMingguIni.toStringAsFixed(2)),
+        style: 4);
     for (var w = 0; w < totalW; w++) {
       if (w < cumReal.length) {
-        sh.setNum(r, 4 + w, double.parse(cumReal[w].toStringAsFixed(2)), style: 4);
+        sh.setNum(r, 4 + w, double.parse(cumReal[w].toStringAsFixed(2)),
+            style: 4);
       } else {
         sh.setText(r, 4 + w, '-', style: 4);
       }
@@ -252,7 +292,9 @@ class RehabXlsxFiller {
     sh.setNum(r, 3, double.parse(p.deviasi.toStringAsFixed(2)), style: 4);
     for (var w = 0; w < totalW; w++) {
       if (w < cumReal.length) {
-        sh.setNum(r, 4 + w, double.parse((cumReal[w] - cumPlan[w]).toStringAsFixed(2)), style: 4);
+        sh.setNum(r, 4 + w,
+            double.parse((cumReal[w] - cumPlan[w]).toStringAsFixed(2)),
+            style: 4);
       } else {
         sh.setText(r, 4 + w, '-', style: 4);
       }
@@ -264,9 +306,21 @@ class RehabXlsxFiller {
   static _SheetData _buildKemajuanSheet(RehabProject p) {
     final sh = _SheetData('KemajuanFisik', landscape: true);
     sh.colWidths.addAll([8, 46, 12, 12, 12, 12, 12, 12, 12]);
-    sh.setText(1, 1, 'LAPORAN MINGGUAN KEMAJUAN PEKERJAAN FISIK (MINGGU KE-${p.minggu})', style: 1);
+    sh.setText(1, 1,
+        'LAPORAN MINGGUAN KEMAJUAN PEKERJAAN FISIK (MINGGU KE-${p.minggu})',
+        style: 1);
 
-    final cols = ['NO', 'ITEM PEKERJAAN', 'VOL LALU', 'BOBOT LALU', 'VOL INI', 'BOBOT INI', 'VOL KUM', 'BOBOT KUM', 'PROG (%)'];
+    final cols = [
+      'NO',
+      'ITEM PEKERJAAN',
+      'VOL LALU',
+      'BOBOT LALU',
+      'VOL INI',
+      'BOBOT INI',
+      'VOL KUM',
+      'BOBOT KUM',
+      'PROG (%)'
+    ];
     for (var c = 0; c < cols.length; c++) {
       sh.setText(3, c + 1, cols[c], style: 3);
     }
@@ -275,21 +329,29 @@ class RehabXlsxFiller {
     for (final sec in p.sections) {
       sh.setText(r, 1, sec.code, style: 4);
       sh.setText(r, 2, sec.title, style: 4);
-      sh.setNum(r, 4, double.parse(sec.sdMingguLalu.toStringAsFixed(2)), style: 4);
+      sh.setNum(r, 4, double.parse(sec.sdMingguLalu.toStringAsFixed(2)),
+          style: 4);
       sh.setNum(r, 6, double.parse(sec.mingguIni.toStringAsFixed(2)), style: 4);
-      sh.setNum(r, 8, double.parse(sec.sdMingguIni.toStringAsFixed(2)), style: 4);
+      sh.setNum(r, 8, double.parse(sec.sdMingguIni.toStringAsFixed(2)),
+          style: 4);
       r++;
       for (final sub in sec.subSections) {
         for (final it in sub.items) {
           sh.setText(r, 1, it.no, style: 5);
           sh.setText(r, 2, it.uraian, style: 5);
-          sh.setNum(r, 3, double.parse(it.volLalu.toStringAsFixed(2)), style: 5);
-          sh.setNum(r, 4, double.parse(it.bobotLalu.toStringAsFixed(2)), style: 5);
+          sh.setNum(r, 3, double.parse(it.volLalu.toStringAsFixed(2)),
+              style: 5);
+          sh.setNum(r, 4, double.parse(it.bobotLalu.toStringAsFixed(2)),
+              style: 5);
           sh.setNum(r, 5, double.parse(it.volIni.toStringAsFixed(2)), style: 5);
-          sh.setNum(r, 6, double.parse(it.bobotIni.toStringAsFixed(2)), style: 5);
-          sh.setNum(r, 7, double.parse(it.volKomulatif.toStringAsFixed(2)), style: 5);
-          sh.setNum(r, 8, double.parse(it.bobotKomulatif.toStringAsFixed(2)), style: 5);
-          sh.setNum(r, 9, double.parse(it.progressIndividu.toStringAsFixed(1)), style: 5);
+          sh.setNum(r, 6, double.parse(it.bobotIni.toStringAsFixed(2)),
+              style: 5);
+          sh.setNum(r, 7, double.parse(it.volKomulatif.toStringAsFixed(2)),
+              style: 5);
+          sh.setNum(r, 8, double.parse(it.bobotKomulatif.toStringAsFixed(2)),
+              style: 5);
+          sh.setNum(r, 9, double.parse(it.progressIndividu.toStringAsFixed(1)),
+              style: 5);
           r++;
         }
       }
@@ -312,7 +374,8 @@ class RehabXlsxFiller {
 
     // Header Informasi Kontrak (2 Kolom Sejajar Rapi & Terbaca Tanpa Tabrakan)
     sh.setText(4, 1, 'HARI, TANGGAL :', style: 2);
-    sh.setText(4, 2, '${hariNama[dayIdx]}, ${dt.day}-${dt.month}-${dt.year}', style: 0);
+    sh.setText(4, 2, '${hariNama[dayIdx]}, ${dt.day}-${dt.month}-${dt.year}',
+        style: 0);
     sh.merge(4, 2, 4, 5);
 
     sh.setText(4, 6, 'NOMOR KONTRAK :', style: 2);
@@ -320,7 +383,7 @@ class RehabXlsxFiller {
     sh.merge(4, 7, 4, 8);
 
     sh.setText(5, 1, 'MINGGU KE :', style: 2);
-    sh.setText(5, 2, '${p.minggu} (Minggu ke-${p.minggu})', style: 0);
+    sh.setText(5, 2, 'Minggu ke-${p.minggu} (Bulan ke-${p.bulan})', style: 0);
     sh.merge(5, 2, 5, 5);
 
     sh.setText(5, 6, 'TANGGAL KONTRAK :', style: 2);
@@ -379,43 +442,58 @@ class RehabXlsxFiller {
         sh.setText(13, c, '-', style: 5);
       }
     } else {
-      final maxRows = [
-        day.workers.length,
-        day.materials.length,
-        day.tools.length,
-        day.activities.length,
-        6,
-      ].reduce((a, b) => a > b ? a : b);
+      final workers = day.workers
+          .where((worker) => worker.name.trim().isNotEmpty || worker.count != 0)
+          .toList();
+      final materials = day.materials
+          .where((item) =>
+              item.jenis.trim().isNotEmpty ||
+              item.diterima.trim().isNotEmpty ||
+              item.satuan.trim().isNotEmpty ||
+              item.ditolak.trim().isNotEmpty)
+          .toList();
+      final tools = day.tools.where((tool) => tool.trim().isNotEmpty).toList();
+      final activities = day.activities
+          .where((activity) => activity.trim().isNotEmpty)
+          .toList();
+      const maxRows = maxRehabDailyRows;
 
       for (var i = 0; i < maxRows; i++) {
         final r = 13 + i;
-        if (i < day.workers.length) {
-          sh.setText(r, 1, day.workers[i].name, style: 5);
-          sh.setNum(r, 2, day.workers[i].count, style: 5);
+        sh.setRowHeight(r, 20.0);
+        if (i < workers.length) {
+          sh.setText(r, 1, workers[i].name, style: 5);
+          if (workers[i].count == 0) {
+            sh.setText(r, 2, '', style: 5);
+          } else {
+            sh.setNum(r, 2, workers[i].count, style: 5);
+          }
         } else {
           sh.setText(r, 1, '', style: 5);
           sh.setText(r, 2, '', style: 5);
         }
 
-        if (i < day.materials.length) {
-          sh.setText(r, 3, day.materials[i].jenis, style: 5);
-          sh.setText(r, 4, '${day.materials[i].diterima} ${day.materials[i].satuan}'.trim(), style: 5);
-          sh.setText(r, 5, day.materials[i].ditolak.isEmpty ? '-' : day.materials[i].ditolak, style: 5);
+        if (i < materials.length && i < maxRehabDailyRows) {
+          sh.setText(r, 3, materials[i].jenis, style: 5);
+          sh.setText(
+              r, 4, '${materials[i].diterima} ${materials[i].satuan}'.trim(),
+              style: 5);
+          sh.setText(r, 5, materials[i].ditolak, style: 5);
         } else {
           sh.setText(r, 3, '', style: 5);
           sh.setText(r, 4, '', style: 5);
           sh.setText(r, 5, '', style: 5);
         }
 
-        if (i < day.tools.length) {
-          sh.setText(r, 6, day.tools[i], style: 5);
+        if (i < tools.length && i < maxRehabDailyRows) {
+          sh.setText(r, 6, tools[i], style: 5);
         } else {
           sh.setText(r, 6, '', style: 5);
         }
 
-        if (i < day.activities.length) {
+        if (i < activities.length && i < maxRehabDailyRows) {
           sh.setText(r, 7, '${i + 1}', style: 5);
-          sh.setText(r, 8, day.activities[i], style: 5);
+          sh.setText(r, 8, activities[i], style: 5);
         } else {
           sh.setText(r, 7, '', style: 5);
           sh.setText(r, 8, '', style: 5);
@@ -425,12 +503,15 @@ class RehabXlsxFiller {
       final rWeather = 14 + maxRows;
       sh.setText(rWeather, 1, 'CUACA', style: 4);
       sh.merge(rWeather, 1, rWeather, 2);
-      sh.setText(rWeather, 3, 'Baik: ${day.cuacaBaik} | Hujan: ${day.cuacaHujan.isEmpty ? '-' : day.cuacaHujan}', style: 5);
+      sh.setText(rWeather, 3,
+          'Baik: ${day.cuacaBaik} | Hujan: ${day.cuacaHujan.isEmpty ? '-' : day.cuacaHujan}',
+          style: 5);
       sh.merge(rWeather, 3, rWeather, 8);
 
       sh.setText(rWeather + 1, 1, 'CATATAN HAL-HAL PENTING', style: 4);
       sh.merge(rWeather + 1, 1, rWeather + 1, 2);
-      sh.setText(rWeather + 1, 3, day.catatan.isEmpty ? '-' : day.catatan, style: 5);
+      sh.setText(rWeather + 1, 3, day.catatan.isEmpty ? '-' : day.catatan,
+          style: 5);
       sh.merge(rWeather + 1, 3, rWeather + 1, 8);
 
       final rSign = rWeather + 3;
@@ -490,14 +571,16 @@ class RehabXlsxFiller {
     sh.setText(6, 3, '${p.totalSdMingguIni.toStringAsFixed(2)}%', style: 0);
     sh.merge(6, 3, 6, 8);
 
-    // 6 slot foto dokumentasi: 2 kolom x 3 baris
-    for (var s = 0; s < 6; s++) {
+    // Slot foto dokumentasi ditambahkan berpasangan dalam baris berurutan.
+    for (var s = 0; s < p.photoLabels.length; s++) {
       final slotId = 'rehab_H${dayIdx + 1}_${s + 1}';
       final scaled = photoBytesMap[slotId];
       final isRight = s % 2 == 1;
       final rowIdx = 8 + (s ~/ 2) * 16;
       final labelCol = isRight ? 5 : 1;
-      final label = s < p.photoLabels.length ? p.photoLabels[s] : 'Dokumentasi Foto ${s + 1}';
+      final label = s < p.photoLabels.length
+          ? p.photoLabels[s]
+          : 'Dokumentasi Foto ${s + 1}';
 
       sh.setText(rowIdx, labelCol, label, style: 4);
       if (isRight) {
@@ -524,15 +607,6 @@ class RehabXlsxFiller {
     return sh;
   }
 
-  /// Format tanggal Indonesia untuk header laporan progres
-  static String _fmtDateId(DateTime dt) {
-    const bln = [
-      '', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
-    ];
-    return '${dt.day} ${bln[dt.month]} ${dt.year}';
-  }
-
   /// Menghasilkan file Excel khusus untuk 1 progres stage tertentu (0%, 50%, atau 100%)
   static Uint8List buildSingleProgressStageXlsx(
     RehabProject project,
@@ -544,12 +618,12 @@ class RehabXlsxFiller {
     int? maxFileBytes,
   }) {
     final dayIdx = dayIndex.clamp(0, 6);
-    final dt = project.dateOf(dayIdx);
 
-    final stageStage = project.progressStages.cast<RehabProgressStage?>().firstWhere(
-      (st) => st != null && st.percentage == stagePct,
-      orElse: () => null,
-    );
+    final stageStage =
+        project.progressStages.cast<RehabProgressStage?>().firstWhere(
+              (st) => st != null && st.percentage == stagePct,
+              orElse: () => null,
+            );
     final stageLabels = stageStage?.photoLabels ??
         (stagePct == 0
             ? project.photoLabels0
@@ -578,7 +652,8 @@ class RehabXlsxFiller {
       keyToFilePath: photoPaths,
       desiredMaxWidth: exportMaxWidth,
       desiredQuality: exportJpegQuality,
-      photoBudgetBytes: maxFileBytes != null ? (maxFileBytes - 250 * 1024) : null,
+      photoBudgetBytes:
+          maxFileBytes != null ? (maxFileBytes - 250 * 1024) : null,
     );
 
     final sh = _SheetData('Progres $stagePct%', landscape: false);
@@ -595,7 +670,7 @@ class RehabXlsxFiller {
 
     sh.setText(5, 1, 'LOKASI', style: 2);
     sh.setText(5, 2, ':', style: 2);
-    sh.setText(5, 3, '${project.lokasi} | ${hariNama[dayIdx]}, ${_fmtDateId(dt)}', style: 0);
+    sh.setText(5, 3, project.lokasi, style: 0);
     sh.merge(5, 3, 5, 8);
 
     sh.setText(6, 1, 'PROGRES (%)', style: 2);
@@ -642,36 +717,23 @@ class RehabXlsxFiller {
     RehabProject project,
     String photoDir, {
     int dayIndex = 0,
-    int exportMaxWidth = 1280,
-    int exportJpegQuality = 75,
+    int exportMaxWidth = 1920,
+    int exportJpegQuality = 90,
     int? maxFileBytes,
   }) {
-    final dayIdx = dayIndex.clamp(0, 6);
-    final dt = project.dateOf(dayIdx);
-
-    final stages = [
-      (sheetName: 'Progres 0%', pct: '0.00%', prefix: '0pct'),
-      (sheetName: 'Progres 50%', pct: '50.00%', prefix: '50pct'),
-      (sheetName: 'Progres 100%', pct: '100.00%', prefix: '100pct'),
-    ];
-
-    // Kumpulkan seluruh slot foto tahapan progres spesifik & slot harian
+    // 1. Kumpulkan seluruh foto progres 0%, 50%, dan 100%
     final photoPaths = <String, String>{};
-    for (final st in stages) {
-      for (var s = 0; s < 6; s++) {
-        final slotId = 'rehab_${st.prefix}_${s + 1}';
+    for (final prefix in ['0pct', '50pct', '100pct']) {
+      for (var s = 0; s < 30; s++) {
+        final slotId = 'rehab_${prefix}_${s + 1}';
         final f = File('$photoDir/$slotId.jpg');
         if (f.existsSync()) {
           photoPaths[slotId] = f.path;
-        }
-      }
-    }
-    for (var d = 0; d < 7; d++) {
-      for (var s = 0; s < 6; s++) {
-        final slotId = 'rehab_H${d + 1}_${s + 1}';
-        final f = File('$photoDir/$slotId.jpg');
-        if (f.existsSync()) {
-          photoPaths[slotId] = f.path;
+        } else {
+          final dailyPath = '$photoDir/rehab_H${dayIndex + 1}_${s + 1}.jpg';
+          if (File(dailyPath).existsSync()) {
+            photoPaths['rehab_H${dayIndex + 1}_${s + 1}'] = dailyPath;
+          }
         }
       }
     }
@@ -680,77 +742,175 @@ class RehabXlsxFiller {
       keyToFilePath: photoPaths,
       desiredMaxWidth: exportMaxWidth,
       desiredQuality: exportJpegQuality,
-      photoBudgetBytes: maxFileBytes != null ? (maxFileBytes - 250 * 1024) : null,
+      photoBudgetBytes:
+          maxFileBytes != null ? (maxFileBytes - 250 * 1024) : null,
     );
 
-    final sheets = <_SheetData>[];
-    for (var sIdx = 0; sIdx < stages.length; sIdx++) {
-      final st = stages[sIdx];
-      final sh = _SheetData(st.sheetName, landscape: false);
-      sh.colWidths.addAll([12, 12, 12, 12, 12, 12, 12, 12]);
+    // Hitung total titik dokumentasi (minimal 6 titik)
+    var totalTitik = math.max(
+      project.photoLabels0.length,
+      math.max(project.photoLabels50.length, project.photoLabels100.length),
+    );
+    if (project.progressStages.isNotEmpty) {
+      for (final st in project.progressStages) {
+        totalTitik = math.max(totalTitik, st.photoLabels.length);
+      }
+    }
+    totalTitik = math.max(totalTitik, 6);
 
-      // Header Dokumentasi Progres
-      sh.setText(2, 1, 'DOKUMENTASI PEKERJAAN', style: 1);
-      sh.merge(2, 1, 2, 8);
+    final sh = _SheetData('DOKUMENTASI 0 50 100', landscape: true);
+    // 9 kolom: Kolom A..C (0%), D..F (50%), G..I (100%)
+    sh.colWidths.addAll([15.6, 15.6, 15.6, 15.6, 15.6, 15.6, 15.6, 15.6, 15.6]);
 
-      sh.setText(4, 1, 'KEGIATAN', style: 2);
-      sh.setText(4, 2, ':', style: 2);
-      sh.setText(4, 3, project.kegiatanDokumentasi, style: 0);
-      sh.merge(4, 3, 4, 8);
+    final totalPages = (totalTitik / 2).ceil();
 
-      sh.setText(5, 1, 'LOKASI', style: 2);
-      sh.setText(5, 2, ':', style: 2);
-      sh.setText(5, 3, '${project.lokasi} | ${hariNama[dayIdx]}, ${_fmtDateId(dt)}', style: 0);
-      sh.merge(5, 3, 5, 8);
+    for (var pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+      final baseRow = pageIdx * 39;
 
-      sh.setText(6, 1, 'PROGRES (%)', style: 2);
-      sh.setText(6, 2, ':', style: 2);
-      sh.setText(6, 3, st.pct, style: 2);
-      sh.merge(6, 3, 6, 8);
+      // Header Dokumen
+      sh.setText(baseRow + 1, 1, 'DOKUMENTASI PEKERJAAN 0% 50% 100%', style: 1);
+      sh.merge(baseRow + 1, 1, baseRow + 1, 9);
+      sh.setRowHeight(baseRow + 1, 24);
 
-      // 6 slot foto
-      for (var s = 0; s < 6; s++) {
-        final specificSlotId = 'rehab_${st.prefix}_${s + 1}';
-        var photoBytes = packed.photos[specificSlotId];
-        var usedSlotId = specificSlotId;
-        if (photoBytes == null) {
-          final fallbackSlotId = 'rehab_H${dayIdx + 1}_${s + 1}';
-          photoBytes = packed.photos[fallbackSlotId];
-          usedSlotId = fallbackSlotId;
+      // Data Proyek
+      final namaPek = project.namaPekerjaan.isNotEmpty
+          ? project.namaPekerjaan
+          : project.kegiatanDokumentasi;
+      sh.setText(baseRow + 3, 1, 'PEKERJAAN', style: 2);
+      sh.setText(baseRow + 3, 3, ':', style: 2);
+      sh.setText(baseRow + 3, 4, namaPek, style: 0);
+      sh.merge(baseRow + 3, 4, baseRow + 3, 9);
+
+      sh.setText(baseRow + 4, 1, 'LOKASI', style: 2);
+      sh.setText(baseRow + 4, 3, ':', style: 2);
+      sh.setText(baseRow + 4, 4, project.lokasi, style: 0);
+      sh.merge(baseRow + 4, 4, baseRow + 4, 9);
+
+      sh.setText(baseRow + 5, 1, 'TAHUN', style: 2);
+      sh.setText(baseRow + 5, 3, ':', style: 2);
+      sh.setText(baseRow + 5, 4, project.tahun, style: 0);
+      sh.merge(baseRow + 5, 4, baseRow + 5, 9);
+
+      sh.setText(baseRow + 6, 1, 'KONTRAKTOR PELAKSANA', style: 2);
+      sh.setText(baseRow + 6, 3, ':', style: 2);
+      sh.setText(baseRow + 6, 4, project.kontraktorPelaksana, style: 0);
+      sh.merge(baseRow + 6, 4, baseRow + 6, 9);
+
+      sh.setText(baseRow + 7, 1, 'KONSULTAN PENGAWAS', style: 2);
+      sh.setText(baseRow + 7, 3, ':', style: 2);
+      sh.setText(baseRow + 7, 4, project.konsultanPengawas, style: 0);
+      sh.merge(baseRow + 7, 4, baseRow + 7, 9);
+
+      // Header 3 Kolom Perbandingan
+      sh.setText(baseRow + 9, 1, 'DOKUMENTASI 0%', style: 3);
+      sh.merge(baseRow + 9, 1, baseRow + 9, 3);
+      sh.setText(baseRow + 9, 4, 'DOKUMENTASI 50%', style: 3);
+      sh.merge(baseRow + 9, 4, baseRow + 9, 6);
+      sh.setText(baseRow + 9, 7, 'DOKUMENTASI 100%', style: 3);
+      sh.merge(baseRow + 9, 7, baseRow + 9, 9);
+      sh.setRowHeight(baseRow + 9, 22);
+
+      // Baris 1 Titik (Titik t1)
+      final t1 = pageIdx * 2;
+      if (t1 < totalTitik) {
+        final b0 = packed.photos['rehab_0pct_${t1 + 1}'] ??
+            packed.photos['rehab_H${dayIndex + 1}_${t1 + 1}'];
+        final b50 = packed.photos['rehab_50pct_${t1 + 1}'];
+        final b100 = packed.photos['rehab_100pct_${t1 + 1}'];
+
+        if (b0 != null) {
+          sh.pics.add(_SheetPic(
+            mediaPath: 'xl/media/p0_${t1 + 1}.jpeg',
+            bytes: b0,
+            fromCol: 0,
+            fromRow: baseRow + 9,
+            toCol: 3,
+            toRow: baseRow + 22,
+            name: '0pct_Titik_${t1 + 1}',
+          ));
+        }
+        if (b50 != null) {
+          sh.pics.add(_SheetPic(
+            mediaPath: 'xl/media/p50_${t1 + 1}.jpeg',
+            bytes: b50,
+            fromCol: 3,
+            fromRow: baseRow + 9,
+            toCol: 6,
+            toRow: baseRow + 22,
+            name: '50pct_Titik_${t1 + 1}',
+          ));
+        }
+        if (b100 != null) {
+          sh.pics.add(_SheetPic(
+            mediaPath: 'xl/media/p100_${t1 + 1}.jpeg',
+            bytes: b100,
+            fromCol: 6,
+            fromRow: baseRow + 9,
+            toCol: 9,
+            toRow: baseRow + 22,
+            name: '100pct_Titik_${t1 + 1}',
+          ));
         }
 
-        final isRight = s % 2 == 1;
-        final rowIdx = 8 + (s ~/ 2) * 16;
-        final labelCol = isRight ? 5 : 1;
-        final label = s < project.photoLabels.length && project.photoLabels[s].isNotEmpty
-            ? project.photoLabels[s]
-            : 'Dokumentasi Foto ${s + 1} (${st.pct})';
-
-        sh.setText(rowIdx, labelCol, label, style: 4);
-        if (isRight) {
-          sh.merge(rowIdx, 5, rowIdx, 8);
-        } else {
-          sh.merge(rowIdx, 1, rowIdx, 4);
-        }
-
-        if (photoBytes != null) {
-          sh.pics.add(
-            _SheetPic(
-              mediaPath: 'xl/media/prog_${sIdx}_$usedSlotId.jpeg',
-              bytes: photoBytes,
-              fromCol: isRight ? 4 : 0,
-              fromRow: rowIdx + 1,
-              toCol: isRight ? 8 : 4,
-              toRow: rowIdx + 15,
-              name: '${st.sheetName}_$usedSlotId',
-            ),
-          );
+        for (var r = baseRow + 10; r <= baseRow + 22; r++) {
+          sh.setRowHeight(r, 16);
+          for (var c = 1; c <= 9; c++) {
+            sh.setText(r, c, '', style: 5);
+          }
         }
       }
-      sheets.add(sh);
+
+      // Baris 2 Titik (Titik t2)
+      final t2 = pageIdx * 2 + 1;
+      if (t2 < totalTitik) {
+        final b0 = packed.photos['rehab_0pct_${t2 + 1}'];
+        final b50 = packed.photos['rehab_50pct_${t2 + 1}'];
+        final b100 = packed.photos['rehab_100pct_${t2 + 1}'];
+
+        if (b0 != null) {
+          sh.pics.add(_SheetPic(
+            mediaPath: 'xl/media/p0_${t2 + 1}.jpeg',
+            bytes: b0,
+            fromCol: 0,
+            fromRow: baseRow + 22,
+            toCol: 3,
+            toRow: baseRow + 35,
+            name: '0pct_Titik_${t2 + 1}',
+          ));
+        }
+        if (b50 != null) {
+          sh.pics.add(_SheetPic(
+            mediaPath: 'xl/media/p50_${t2 + 1}.jpeg',
+            bytes: b50,
+            fromCol: 3,
+            fromRow: baseRow + 22,
+            toCol: 6,
+            toRow: baseRow + 35,
+            name: '50pct_Titik_${t2 + 1}',
+          ));
+        }
+        if (b100 != null) {
+          sh.pics.add(_SheetPic(
+            mediaPath: 'xl/media/p100_${t2 + 1}.jpeg',
+            bytes: b100,
+            fromCol: 6,
+            fromRow: baseRow + 22,
+            toCol: 9,
+            toRow: baseRow + 35,
+            name: '100pct_Titik_${t2 + 1}',
+          ));
+        }
+
+        for (var r = baseRow + 23; r <= baseRow + 35; r++) {
+          sh.setRowHeight(r, 16);
+          for (var c = 1; c <= 9; c++) {
+            sh.setText(r, c, '', style: 5);
+          }
+        }
+      }
     }
 
-    return _encodeWorkbook(sheets);
+    return _encodeWorkbook([sh]);
   }
 
   static Uint8List _encodeWorkbook(List<_SheetData> sheets) {
@@ -766,18 +926,24 @@ class RehabXlsxFiller {
     // [Content_Types].xml
     final ctBuf = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
-      ..write('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">')
-      ..write('<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>')
+      ..write(
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">')
+      ..write(
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>')
       ..write('<Default Extension="xml" ContentType="application/xml"/>')
       ..write('<Default Extension="jpg" ContentType="image/jpeg"/>')
       ..write('<Default Extension="jpeg" ContentType="image/jpeg"/>')
       ..write('<Default Extension="png" ContentType="image/png"/>')
-      ..write('<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>')
-      ..write('<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>');
+      ..write(
+          '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>')
+      ..write(
+          '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>');
     for (var i = 0; i < sheets.length; i++) {
-      ctBuf.write('<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>');
+      ctBuf.write(
+          '<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>');
       if (sheets[i].pics.isNotEmpty) {
-        ctBuf.write('<Override PartName="/xl/drawings/drawing${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>');
+        ctBuf.write(
+            '<Override PartName="/xl/drawings/drawing${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>');
       }
     }
     ctBuf.write('</Types>');
@@ -787,56 +953,61 @@ class RehabXlsxFiller {
     addXml(
       '_rels/.rels',
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
-      '</Relationships>',
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+          '</Relationships>',
     );
 
     // xl/styles.xml (5 style index: 0=normal, 1=title, 2=bold, 3=header biru + border, 4=subhead + border, 5=bordered)
     addXml(
       'xl/styles.xml',
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-      '<fonts count="3">'
-      '<font><sz val="10"/><name val="Times New Roman"/></font>'
-      '<font><b/><sz val="12"/><name val="Times New Roman"/></font>'
-      '<font><b/><sz val="10"/><name val="Times New Roman"/></font>'
-      '</fonts>'
-      '<fills count="4">'
-      '<fill><patternFill patternType="none"/></fill>'
-      '<fill><patternFill patternType="gray125"/></fill>'
-      '<fill><patternFill patternType="solid"><fgColor rgb="FFD9E1F2"/></patternFill></fill>'
-      '<fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F8"/></patternFill></fill>'
-      '</fills>'
-      '<borders count="2">'
-      '<border><left/><right/><top/><bottom/><diagonal/></border>'
-      '<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border>'
-      '</borders>'
-      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-      '<cellXfs count="6">'
-      '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"><alignment wrapText="1" vertical="center"/></xf>'
-      '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"><alignment wrapText="1" vertical="center" horizontal="center"/></xf>'
-      '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0"><alignment wrapText="1" vertical="center"/></xf>'
-      '<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment wrapText="1" vertical="center" horizontal="center"/></xf>'
-      '<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment wrapText="1" vertical="center" horizontal="center"/></xf>'
-      '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"><alignment wrapText="1" vertical="center"/></xf>'
-      '</cellXfs>'
-      '</styleSheet>',
+          '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+          '<fonts count="3">'
+          '<font><sz val="10"/><name val="Times New Roman"/></font>'
+          '<font><b/><sz val="12"/><name val="Times New Roman"/></font>'
+          '<font><b/><sz val="10"/><name val="Times New Roman"/></font>'
+          '</fonts>'
+          '<fills count="4">'
+          '<fill><patternFill patternType="none"/></fill>'
+          '<fill><patternFill patternType="gray125"/></fill>'
+          '<fill><patternFill patternType="solid"><fgColor rgb="FFD9E1F2"/></patternFill></fill>'
+          '<fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F8"/></patternFill></fill>'
+          '</fills>'
+          '<borders count="2">'
+          '<border><left/><right/><top/><bottom/><diagonal/></border>'
+          '<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border>'
+          '</borders>'
+          '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+          '<cellXfs count="6">'
+          '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"><alignment wrapText="1" vertical="center"/></xf>'
+          '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"><alignment wrapText="1" vertical="center" horizontal="center"/></xf>'
+          '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0"><alignment wrapText="1" vertical="center"/></xf>'
+          '<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment wrapText="1" vertical="center" horizontal="center"/></xf>'
+          '<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment wrapText="1" vertical="center" horizontal="center"/></xf>'
+          '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"><alignment wrapText="1" vertical="center"/></xf>'
+          '</cellXfs>'
+          '</styleSheet>',
     );
 
     // xl/workbook.xml & xl/_rels/workbook.xml.rels
     final wbBuf = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
-      ..write('<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>');
+      ..write(
+          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>');
     final wbRelsBuf = StringBuffer()
       ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
-      ..write('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">')
-      ..write('<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>');
+      ..write(
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">')
+      ..write(
+          '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>');
 
     for (var i = 0; i < sheets.length; i++) {
       final idx = i + 1;
-      wbBuf.write('<sheet name="${_esc(sheets[i].name)}" sheetId="$idx" r:id="rIdSheet$idx"/>');
-      wbRelsBuf.write('<Relationship Id="rIdSheet$idx" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet$idx.xml"/>');
+      wbBuf.write(
+          '<sheet name="${_esc(sheets[i].name)}" sheetId="$idx" r:id="rIdSheet$idx"/>');
+      wbRelsBuf.write(
+          '<Relationship Id="rIdSheet$idx" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet$idx.xml"/>');
     }
     wbBuf.write('</sheets></workbook>');
     wbRelsBuf.write('</Relationships>');
@@ -865,17 +1036,24 @@ class RehabXlsxFiller {
 
       final wsBuf = StringBuffer()
         ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
-        ..write('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">');
+        ..write(
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">');
       if (sh.colWidths.isNotEmpty) {
         wsBuf.write('<cols>');
         for (var c = 0; c < sh.colWidths.length; c++) {
-          wsBuf.write('<col min="${c + 1}" max="${c + 1}" width="${sh.colWidths[c]}" customWidth="1"/>');
+          wsBuf.write(
+              '<col min="${c + 1}" max="${c + 1}" width="${sh.colWidths[c]}" customWidth="1"/>');
         }
         wsBuf.write('</cols>');
       }
       wsBuf.write('<sheetData>');
       for (final r in sortedRows) {
-        wsBuf.write('<row r="$r">');
+        final rh = sh.rowHeights[r];
+        if (rh != null) {
+          wsBuf.write('<row r="$r" ht="$rh" customHeight="1">');
+        } else {
+          wsBuf.write('<row r="$r">');
+        }
         final cols = rowsMap[r]!..sort((a, b) => a.key.compareTo(b.key));
         for (final ce in cols) {
           final ref = '${_colRef(ce.key)}$r';
@@ -883,7 +1061,8 @@ class RehabXlsxFiller {
           if (cv.isNum) {
             wsBuf.write('<c r="$ref" s="${cv.style}"><v>${cv.value}</v></c>');
           } else {
-            wsBuf.write('<c r="$ref" s="${cv.style}" t="inlineStr"><is><t xml:space="preserve">${_esc('${cv.value}')}</t></is></c>');
+            wsBuf.write(
+                '<c r="$ref" s="${cv.style}" t="inlineStr"><is><t xml:space="preserve">${_esc('${cv.value}')}</t></is></c>');
           }
         }
         wsBuf.write('</row>');
@@ -896,7 +1075,8 @@ class RehabXlsxFiller {
         }
         wsBuf.write('</mergeCells>');
       }
-      wsBuf.write('<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>');
+      wsBuf.write(
+          '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>');
       if (sh.landscape) {
         wsBuf.write('<pageSetup paperSize="9" orientation="landscape"/>');
       } else {
@@ -912,23 +1092,26 @@ class RehabXlsxFiller {
         addXml(
           'xl/worksheets/_rels/sheet$idx.xml.rels',
           '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-          '<Relationship Id="rIdDraw" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing$idx.xml"/>'
-          '</Relationships>',
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+              '<Relationship Id="rIdDraw" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing$idx.xml"/>'
+              '</Relationships>',
         );
 
         final dwRels = StringBuffer()
           ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
-          ..write('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">');
+          ..write(
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">');
         final dwXml = StringBuffer()
           ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
-          ..write('<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">');
+          ..write(
+              '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">');
 
         for (var pIdx = 0; pIdx < sh.pics.length; pIdx++) {
           final pic = sh.pics[pIdx];
           final rId = 'rIdPic${pIdx + 1}';
           final relTarget = pic.mediaPath.replaceFirst('xl/', '../');
-          dwRels.write('<Relationship Id="$rId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="$relTarget"/>');
+          dwRels.write(
+              '<Relationship Id="$rId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="$relTarget"/>');
           dwXml.write(
             '<xdr:twoCellAnchor editAs="oneCell">'
             '<xdr:from><xdr:col>${pic.fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${pic.fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>'

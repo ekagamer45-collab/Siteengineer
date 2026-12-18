@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; padding: 0; background: #fff; overflow: hidden; }
+    canvas { display: block; }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+</head>
+<body>
+  <canvas id="pdfCanvas"></canvas>
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+    const urlParams = new URLSearchParams(window.location.search);
+    const pdfFile = urlParams.get('file') || 'preview_dokumentasi_harian.pdf';
+    
+    pdfjsLib.getDocument(pdfFile).promise.then(pdf => {
+      return pdf.getPage(1);
+    }).then(page => {
+      const scale = 2.0;
+      const viewport = page.getViewport({ scale });
+      const canvas = document.getElementById('pdfCanvas');
+      const ctx = canvas.getContext('2d');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      return page.render({ canvasContext: ctx, viewport: viewport }).promise;
+    }).then(() => {
+      document.body.setAttribute('data-rendered', 'true');
+    }).catch(err => {
+      console.error(err);
+      document.body.setAttribute('data-error', err.toString());
+    });
+  </script>
+</body>
+</html>

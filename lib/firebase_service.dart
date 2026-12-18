@@ -330,6 +330,57 @@ class FirebaseService {
     }
   }
 
+  /// Sanitasi kunci JSON secara rekursif agar valid di Firebase Realtime Database
+  /// (Firebase melarang tanda titik '.', '$', '#', '[', ']', dan '/' pada key).
+  /// Encoding bersifat REVERSIBEL (percent-encoding) sehingga saat dibaca kembali
+  /// key asli (mis. `H6_01.jpg`) pulih persis lewat [desanitizeFromFirebase].
+  static dynamic sanitizeForFirebase(dynamic value) {
+    if (value is Map) {
+      final result = <String, dynamic>{};
+      value.forEach((k, v) {
+        final keyStr = k
+            .toString()
+            .replaceAll('%', '%25')
+            .replaceAll('.', '%2E')
+            .replaceAll(r'$', '%24')
+            .replaceAll('#', '%23')
+            .replaceAll('[', '%5B')
+            .replaceAll(']', '%5D')
+            .replaceAll('/', '%2F');
+        result[keyStr] = sanitizeForFirebase(v);
+      });
+      return result;
+    } else if (value is List) {
+      return value.map(sanitizeForFirebase).toList();
+    }
+    return value;
+  }
+
+  /// Kebalikan dari [sanitizeForFirebase].
+  static dynamic desanitizeFromFirebase(dynamic value) {
+    if (value is Map) {
+      final result = <String, dynamic>{};
+      value.forEach((k, v) {
+        var keyStr = k.toString();
+        if (keyStr.contains('%')) {
+          keyStr = keyStr
+              .replaceAll('%2E', '.')
+              .replaceAll('%24', r'$')
+              .replaceAll('%23', '#')
+              .replaceAll('%5B', '[')
+              .replaceAll('%5D', ']')
+              .replaceAll('%2F', '/')
+              .replaceAll('%25', '%');
+        }
+        result[keyStr] = desanitizeFromFirebase(v);
+      });
+      return result;
+    } else if (value is List) {
+      return value.map(desanitizeFromFirebase).toList();
+    }
+    return value;
+  }
+
   Future<CloudResult<void>> pushSubmission(
     String dbUrl,
     CloudSubmission sub, {
@@ -340,13 +391,14 @@ class FirebaseService {
       return const CloudResult(ok: false, message: 'Firebase belum dikonfigurasi.');
     }
     try {
+      final payload = sanitizeForFirebase(sub.toJson());
       final resp = await _client
           .put(
             _endpoint(norm, 'submissions/${sub.id}', authToken: authToken),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(sub.toJson()),
+            body: jsonEncode(payload),
           )
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 30));
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
         return const CloudResult(ok: true, message: 'Tersinkron ke Firebase.');
       }
@@ -481,7 +533,7 @@ class FirebaseService {
           .patch(
             _endpoint(norm, 'submissions/$submissionId', authToken: authToken),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(partialData),
+            body: jsonEncode(sanitizeForFirebase(partialData)),
           )
           .timeout(const Duration(seconds: 15));
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
@@ -508,7 +560,7 @@ class FirebaseService {
     try {
       final resp = await _client
           .get(_endpoint(norm, 'submissions', authToken: authToken))
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
         return CloudResult(
           ok: false,
@@ -522,7 +574,8 @@ class FirebaseService {
       final list = <CloudSubmission>[];
       raw.forEach((_, v) {
         if (v is Map) {
-          final sub = CloudSubmission.fromJson(Map<String, dynamic>.from(v));
+          final sub = CloudSubmission.fromJson(
+              Map<String, dynamic>.from(desanitizeFromFirebase(v) as Map));
           if (onlyUserId == null || onlyUserId.isEmpty || sub.userId == onlyUserId) {
             list.add(sub);
           }
@@ -550,12 +603,253 @@ class FirebaseService {
           .put(
             _endpoint(norm, 'workspaces/$userId', authToken: authToken),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
+            body: jsonEncode(sanitizeForFirebase({
               ...workspaceJson,
               'updatedAt': DateTime.now().toIso8601String(),
-            }),
+            })),
           )
           .timeout(const Duration(seconds: 15));
+      return CloudResult(ok: resp.statusCode >= 200 && resp.statusCode < 300);
+    } catch (e) {
+      return CloudResult(ok: false, message: '$e');
+    }
+  }
+
+  Future<CloudResult<void>> patchWorkspace(
+    String dbUrl,
+    String userId,
+    Map<String, dynamic> partialWorkspace, {
+    String? authToken,
+  }) async {
+    final norm = normalizeDbUrl(dbUrl);
+    if (!isValidDbUrl(norm)) {
+      return const CloudResult(ok: false, message: 'Firebase belum dikonfigurasi.');
+    }
+    try {
+      final resp = await _client
+          .patch(
+            _endpoint(norm, 'workspaces/$userId', authToken: authToken),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(sanitizeForFirebase(partialWorkspace)),
+          )
+          .timeout(const Duration(seconds: 15));
+      return CloudResult(ok: resp.statusCode >= 200 && resp.statusCode < 300);
+    } catch (e) {
+      return CloudResult(ok: false, message: '$e');
+    }
+  }
+
+  Future<CloudResult<Map<String, dynamic>>> fetchWorkspace(
+    String dbUrl,
+    String userId, {
+    String? authToken,
+  }) async {
+    final norm = normalizeDbUrl(dbUrl);
+    if (!isValidDbUrl(norm)) {
+      return const CloudResult(ok: false, message: 'Firebase belum dikonfigurasi.');
+    }
+    try {
+      final resp = await _client
+          .get(_endpoint(norm, 'workspaces/$userId', authToken: authToken))
+          .timeout(const Duration(seconds: 15));
+      if (resp.statusCode != 200) {
+        return CloudResult(ok: false, message: 'HTTP ${resp.statusCode}');
+      }
+      final raw = jsonDecode(resp.body);
+      if (raw == null || raw is! Map) {
+        return const CloudResult(ok: false, message: 'Workspace kosong.');
+      }
+      return CloudResult(
+          ok: true,
+          data: Map<String, dynamic>.from(desanitizeFromFirebase(raw) as Map));
+    } catch (e) {
+      return CloudResult(ok: false, message: '$e');
+    }
+  }
+
+  String _safeKey(String raw) =>
+      raw.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+
+  Future<CloudResult<void>> pushDeviceWorkspace(
+    String dbUrl,
+    String userId,
+    String deviceId,
+    Map<String, dynamic> workspaceJson, {
+    String? authToken,
+  }) async {
+    final norm = normalizeDbUrl(dbUrl);
+    if (!isValidDbUrl(norm)) {
+      return const CloudResult(ok: false, message: 'Firebase belum dikonfigurasi.');
+    }
+    final safeUid = _safeKey(userId);
+    final safeDev = _safeKey(deviceId);
+    if (safeUid.isEmpty || safeDev.isEmpty) {
+      return const CloudResult(ok: false, message: 'User/Device ID kosong.');
+    }
+    try {
+      final resp = await _client
+          .put(
+            _endpoint(norm, 'workspace_devices/$safeUid/$safeDev',
+                authToken: authToken),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(sanitizeForFirebase({
+              ...workspaceJson,
+              'updatedAt': workspaceJson['updatedAt']?.toString() ??
+                  DateTime.now().toIso8601String(),
+            })),
+          )
+          .timeout(const Duration(seconds: 15));
+      return CloudResult(ok: resp.statusCode >= 200 && resp.statusCode < 300);
+    } catch (e) {
+      return CloudResult(ok: false, message: '$e');
+    }
+  }
+
+  Future<CloudResult<List<Map<String, dynamic>>>> fetchDeviceWorkspaces(
+    String dbUrl,
+    String userId, {
+    String? authToken,
+  }) async {
+    final norm = normalizeDbUrl(dbUrl);
+    if (!isValidDbUrl(norm)) {
+      return const CloudResult(ok: false, message: 'Firebase belum dikonfigurasi.');
+    }
+    final safeUid = _safeKey(userId);
+    if (safeUid.isEmpty) {
+      return const CloudResult(ok: true, data: []);
+    }
+    try {
+      final resp = await _client
+          .get(
+            _endpoint(norm, 'workspace_devices/$safeUid', authToken: authToken),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (resp.statusCode != 200) {
+        return CloudResult(ok: false, message: 'HTTP ${resp.statusCode}');
+      }
+      final raw = jsonDecode(resp.body);
+      if (raw == null || raw is! Map) {
+        return const CloudResult(ok: true, data: []);
+      }
+      final list = <Map<String, dynamic>>[];
+      raw.forEach((k, v) {
+        if (v is Map) {
+          final m = Map<String, dynamic>.from(desanitizeFromFirebase(v) as Map);
+          if ((m['updatedByDeviceId']?.toString() ?? '').trim().isEmpty) {
+            m['updatedByDeviceId'] = k.toString();
+          }
+          list.add(m);
+        }
+      });
+      list.sort((a, b) {
+        final ta = DateTime.tryParse(a['updatedAt']?.toString() ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final tb = DateTime.tryParse(b['updatedAt']?.toString() ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        return tb.compareTo(ta);
+      });
+      return CloudResult(ok: true, data: list);
+    } catch (e) {
+      return CloudResult(ok: false, message: '$e');
+    }
+  }
+
+  /// Catat sesi perangkat aktif untuk akun [userId] agar 1 akun hanya aktif di 1 HP.
+  Future<CloudResult<void>> claimActiveSession(
+    String dbUrl,
+    String userId,
+    Map<String, dynamic> sessionPayload, {
+    String? authToken,
+  }) async {
+    final norm = normalizeDbUrl(dbUrl);
+    if (!isValidDbUrl(norm)) {
+      return const CloudResult(ok: false, message: 'Firebase belum dikonfigurasi.');
+    }
+    final safeUid = _safeKey(userId);
+    if (safeUid.isEmpty) {
+      return const CloudResult(ok: false, message: 'User ID kosong.');
+    }
+    try {
+      final resp = await _client
+          .put(
+            _endpoint(norm, 'workspace_sessions/$safeUid',
+                authToken: authToken),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(sanitizeForFirebase(sessionPayload)),
+          )
+          .timeout(const Duration(seconds: 8));
+      return CloudResult(ok: resp.statusCode >= 200 && resp.statusCode < 300);
+    } catch (e) {
+      return CloudResult(ok: false, message: '$e');
+    }
+  }
+
+  /// Ambil metadata sesi aktif terbaru untuk akun [userId] dari Firebase.
+  Future<CloudResult<Map<String, dynamic>>> fetchActiveSession(
+    String dbUrl,
+    String userId, {
+    String? authToken,
+  }) async {
+    final norm = normalizeDbUrl(dbUrl);
+    if (!isValidDbUrl(norm)) {
+      return const CloudResult(ok: false, message: 'Firebase belum dikonfigurasi.');
+    }
+    final safeUid = _safeKey(userId);
+    if (safeUid.isEmpty) {
+      return const CloudResult(ok: false, message: 'User ID kosong.');
+    }
+    try {
+      final resp = await _client
+          .get(
+            _endpoint(norm, 'workspace_sessions/$safeUid',
+                authToken: authToken),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) {
+        return CloudResult(ok: false, message: 'HTTP ${resp.statusCode}');
+      }
+      final raw = jsonDecode(resp.body);
+      if (raw == null || raw is! Map) {
+        return const CloudResult(ok: true, data: null);
+      }
+      return CloudResult(
+        ok: true,
+        data: Map<String, dynamic>.from(desanitizeFromFirebase(raw) as Map),
+      );
+    } catch (e) {
+      return CloudResult(ok: false, message: '$e');
+    }
+  }
+
+  /// Bersihkan sesi aktif saat logout manual hanya jika token Cloud masih milik perangkat ini.
+  Future<CloudResult<void>> clearActiveSessionIfTokenMatches(
+    String dbUrl,
+    String userId,
+    String sessionToken, {
+    String? authToken,
+  }) async {
+    final norm = normalizeDbUrl(dbUrl);
+    final safeUid = _safeKey(userId);
+    if (!isValidDbUrl(norm) || safeUid.isEmpty || sessionToken.isEmpty) {
+      return const CloudResult(ok: false);
+    }
+    try {
+      final current =
+          await fetchActiveSession(dbUrl, userId, authToken: authToken);
+      if (!current.ok || current.data == null) {
+        return const CloudResult(ok: true);
+      }
+      final cloudToken =
+          (current.data!['sessionToken']?.toString() ?? '').trim();
+      if (cloudToken != sessionToken) {
+        return const CloudResult(ok: true);
+      }
+      final resp = await _client
+          .delete(
+            _endpoint(norm, 'workspace_sessions/$safeUid',
+                authToken: authToken),
+          )
+          .timeout(const Duration(seconds: 8));
       return CloudResult(ok: resp.statusCode >= 200 && resp.statusCode < 300);
     } catch (e) {
       return CloudResult(ok: false, message: '$e');

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -5,13 +6,17 @@ import 'package:flutter/services.dart';
 import 'avatar_widget.dart';
 import 'custom_report_screen.dart';
 import 'custom_xlsx_importer.dart';
+import 'daily_doc_screen.dart';
 import 'export_ui.dart';
 import 'models.dart';
 import 'notification_service.dart';
+import 'period_switcher_bar.dart';
+import 'progress_050100_screen.dart';
 import 'prototype_send_screen.dart';
 import 'rehab_screens.dart';
 import 'send_report_ui.dart';
 import 'store.dart';
+import 'submission_photo_gallery.dart';
 
 /// Dashboard User bergaya BCA Mobile (m-BCA) dengan 3 pilihan utama:
 /// 1. Revitalisasi (Laporan SDN / P2SP)
@@ -39,9 +44,14 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
 
   Store get s => widget.store;
 
+  void _onStoreChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    s.addListener(_onStoreChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (s.sheetsService.isValidUrl(s.appsScriptUrl) &&
@@ -76,18 +86,37 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
     });
   }
 
+  @override
+  void dispose() {
+    s.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+
   bool _isAllowed(String key) {
     final u = s.currentUser;
     if (u == null) return true;
-    return u.allowedPrograms.isEmpty || u.allowedPrograms.contains(key);
+    if (u.role == 'admin' || u.role == 'superadmin') return true;
+    if (u.allowedPrograms.isEmpty) return true;
+    if (u.allowedPrograms.contains(key)) return true;
+    if ((key == 'dok_harian' || key == '0_50_100') &&
+        (u.allowedPrograms.contains('rehabilitasi') ||
+            u.allowedPrograms.contains('all'))) {
+      return true;
+    }
+    return false;
   }
 
-  Future<void> _syncProgram(String programType, {String? customId}) async {
+  Future<void> _syncProgram(
+    String programType, {
+    String? customId,
+    int? dayIndex,
+  }) async {
     await showSendReportToAdminDialog(
       context,
       store: s,
       programType: programType,
       customProgramId: customId,
+      initialDayIndex: dayIndex,
     );
     if (mounted) setState(() {});
   }
@@ -117,113 +146,957 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
     }
   }
 
-  Future<void> _openRestoreSheet() async {
-    setState(() {
-      _busyCloud = true;
-      _cloudMsg = 'Mengambil daftar backup di Google Spreadsheet...';
-    });
-    final res = await s.fetchCloudSubmissions();
-    if (!mounted) return;
-    setState(() {
-      _busyCloud = false;
-      _cloudMsg = '';
-    });
-
-    if (!res.ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(res.message), backgroundColor: Colors.red.shade700),
-      );
-      return;
+  String _formatSlotCaption(String key) {
+    final clean = key
+        .replaceAll('.jpg', '')
+        .replaceAll('.jpeg', '')
+        .replaceAll('.png', '');
+    if (clean.startsWith('daily_p')) {
+      final m = RegExp(r'daily_p(\d+)_s(\d+)').firstMatch(clean);
+      if (m != null) {
+        return 'Hal ${m.group(1)} • Foto ${m.group(2)}';
+      }
+      return clean;
     }
-
-    final list = res.data ?? [];
-    if (list.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Belum ada data tersimpan di Spreadsheet untuk akun ini.')),
-      );
-      return;
+    if (clean.startsWith('p050100_') || clean.startsWith('dok_050100_')) {
+      final m = RegExp(r'p050100_p(\d+)_t(\d+)_c(\d+)').firstMatch(clean);
+      if (m != null) {
+        final col = m.group(3);
+        final colName = col == '1' ? '0%' : (col == '2' ? '50%' : '100%');
+        return 'Titik ${m.group(2)} ($colName)';
+      }
+      return clean;
     }
+    if (clean.startsWith('rehab_')) {
+      if (clean.contains('progres_') || clean.contains('pct_')) {
+        final parts = clean.split('_');
+        return 'Progres ${parts.last}';
+      }
+      final hm = RegExp(r'^rehab_h([1-7])_(\d+)', caseSensitive: false)
+          .firstMatch(clean);
+      if (hm != null) {
+        final dIdx = (int.tryParse(hm.group(1) ?? '1') ?? 1) - 1;
+        return '${hariNama[dIdx.clamp(0, 6)]} • Foto ${hm.group(2)}';
+      }
+      final m = RegExp(r'rehab_d(\d+)_s(\d+)').firstMatch(clean);
+      if (m != null) {
+        const days = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'];
+        final dIdx = int.tryParse(m.group(1) ?? '0') ?? 0;
+        final dayName =
+            dIdx >= 0 && dIdx < days.length ? days[dIdx] : 'H-${dIdx + 1}';
+        return '$dayName • Foto ${(int.tryParse(m.group(2) ?? '0') ?? 0) + 1}';
+      }
+    }
+    final revitM =
+        RegExp(r'^h([1-7])_(\d+)$', caseSensitive: false).firstMatch(clean);
+    if (revitM != null) {
+      final dIdx = (int.tryParse(revitM.group(1) ?? '1') ?? 1) - 1;
+      return '${hariNama[dIdx.clamp(0, 6)]} • Slot ${revitM.group(2)}';
+    }
+    if (clean.contains('d') && clean.contains('s')) {
+      final m = RegExp(r'd(\d+)_s(\d+)').firstMatch(clean);
+      if (m != null) {
+        const days = [
+          'Senin',
+          'Selasa',
+          'Rabu',
+          'Kamis',
+          'Jumat',
+          'Sabtu',
+          'Minggu'
+        ];
+        final dIdx = int.tryParse(m.group(1) ?? '0') ?? 0;
+        final dayName =
+            dIdx >= 0 && dIdx < days.length ? days[dIdx] : 'Hari ${dIdx + 1}';
+        return '$dayName • Slot ${(int.tryParse(m.group(2) ?? '0') ?? 0) + 1}';
+      }
+    }
+    return clean;
+  }
 
-    await showModalBottomSheet<void>(
+  void _previewImageDialog(Uint8List bytes, String title) {
+    showDialog<void>(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Pulihkan Data dari Google Spreadsheet',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Pilih laporan untuk dipulihkan kembali ke HP ini (termasuk foto dari Google Drive):',
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-            ),
-            const SizedBox(height: 10),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 360),
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: list.length,
-                itemBuilder: (_, i) {
-                  final sub = list[i];
-                  return Card(
-                    child: ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: Colors.blue.shade50,
-                        child: const Icon(Icons.cloud_download_outlined, color: Color(0xFF0B3C7D)),
-                      ),
-                      title: Text(
-                        '${sub.programName} • ${sub.title}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
-                      ),
-                      subtitle: Text(
-                        'Minggu ${sub.weekNumber} • ${sub.photoDriveMap.length} foto\nDiperbarui: ${sub.updatedAt.toLocal().toString().substring(0, 16)}',
-                        style: const TextStyle(fontSize: 11.5),
-                      ),
-                      isThreeLine: true,
-                      trailing: FilledButton(
-                        onPressed: () async {
-                          Navigator.pop(ctx);
-                          setState(() {
-                            _busyCloud = true;
-                            _cloudMsg = 'Memulihkan ${sub.programName}...';
-                          });
-                          final r = await s.restoreSubmissionToLocal(
-                            sub,
-                            onProgress: (m) {
-                              if (mounted) setState(() => _cloudMsg = m);
-                            },
-                          );
-                          if (!mounted) return;
-                          setState(() {
-                            _busyCloud = false;
-                            _cloudMsg = '';
-                          });
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(r.message),
-                              backgroundColor: Colors.green.shade700,
-                            ),
-                          );
-                        },
-                        child: const Text('Pulihkan'),
-                      ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: const BoxDecoration(
+                color: Colors.black87,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13),
                     ),
-                  );
-                },
+                  ),
+                  InkWell(
+                    onTap: () => Navigator.pop(ctx),
+                    child: const Icon(Icons.close, color: Colors.white, size: 20),
+                  ),
+                ],
+              ),
+            ),
+            ClipRRect(
+              borderRadius:
+                  const BorderRadius.vertical(bottom: Radius.circular(12)),
+              child: Image.memory(
+                bytes,
+                fit: BoxFit.contain,
               ),
             ),
           ],
         ),
       ),
     );
+  }
+
+  Widget _buildDeviceOriginBadge(
+    String label, {
+    required bool isCurrent,
+    required bool isUnknown,
+    String? extraTag,
+  }) {
+    final bg = isUnknown
+        ? Colors.grey.shade200
+        : (isCurrent ? Colors.green.shade50 : Colors.orange.shade50);
+    final border = isUnknown
+        ? Colors.grey.shade400
+        : (isCurrent ? Colors.green.shade300 : Colors.orange.shade300);
+    final fg = isUnknown
+        ? Colors.grey.shade800
+        : (isCurrent ? Colors.green.shade900 : Colors.deepOrange.shade900);
+    final icon = isUnknown
+        ? Icons.phone_android_outlined
+        : (isCurrent ? Icons.smartphone_rounded : Icons.devices_other_rounded);
+    return Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 12, color: fg),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: fg,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (extraTag != null && extraTag.trim().isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: Colors.blue.shade50,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: Colors.blue.shade200),
+            ),
+            child: Text(
+              extraTag.trim(),
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: Colors.blue.shade900,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _openRestoreSheet() async {
+    setState(() {
+      _busyCloud = true;
+      _cloudMsg =
+          'Mengambil daftar perangkat, cadangan Cloud, & snapshot lokal...';
+    });
+    final user = s.currentUser;
+    final parallel = await Future.wait<dynamic>([
+      s.fetchCloudSubmissions(),
+      if (user != null)
+        s.fetchCloudDeviceBackups(user)
+      else
+        Future.value(<({
+          String deviceId,
+          String deviceName,
+          DateTime updatedAt,
+          String sourceLabel,
+          String school,
+          int weekNumber,
+          int metaPhotoCount,
+          int syncedPhotoCount,
+          bool isCurrentDevice,
+          Map<String, dynamic> rawWorkspace,
+        })>[]),
+    ]);
+    final res = parallel[0];
+    final deviceBackups = parallel[1] as List<({
+      String deviceId,
+      String deviceName,
+      DateTime updatedAt,
+      String sourceLabel,
+      String school,
+      int weekNumber,
+      int metaPhotoCount,
+      int syncedPhotoCount,
+      bool isCurrentDevice,
+      Map<String, dynamic> rawWorkspace,
+    })>;
+    final localBackups = s.listRecoverableLocalSnapshots();
+    if (!mounted) return;
+    setState(() {
+      _busyCloud = false;
+      _cloudMsg = '';
+    });
+
+    final rawList = (res.data as List<CloudSubmission>?) ?? const <CloudSubmission>[];
+    final uname = user?.username.trim().toLowerCase() ?? '';
+    final uid = user?.id ?? '';
+    final list = user == null
+        ? rawList
+        : rawList.where((sub) {
+            final su = sub.username.trim().toLowerCase();
+            return (uid.isNotEmpty && sub.userId == uid) ||
+                (uname.isNotEmpty && su == uname);
+          }).toList();
+
+    if (list.isEmpty && localBackups.isEmpty && deviceBackups.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.ok == true
+                ? 'Belum ada data cadangan tersimpan di Cloud atau lokal untuk akun ini.'
+                : (res.message?.toString() ?? 'Gagal memuat daftar cadangan.'),
+          ),
+          backgroundColor: res.ok == true ? null : Colors.red.shade700,
+        ),
+      );
+      return;
+    }
+
+    final distinctDevices = <String>{
+      if (s.currentDeviceId.isNotEmpty) s.currentDeviceId,
+      for (final b in deviceBackups)
+        if (b.deviceId.isNotEmpty) b.deviceId,
+      for (final sub in list)
+        if (sub.deviceId.isNotEmpty) sub.deviceId,
+    };
+
+    // Siapkan cache thumbnail & berkas lokal SEKALI sebelum dialog dibuka
+    // agar scrolling 60fps tanpa readAsBytesSync / base64Decode berulang per frame!
+    final previewItemsBySubId = <String,
+        List<({String key, String caption, Uint8List? bytes, File? file})>>{};
+    final dirs = [
+      s.rehabPhotoDir,
+      s.dailyDocPhotoDir,
+      s.progress050100PhotoDir,
+      s.photoDir,
+      s.userDir,
+    ];
+    for (final sub in list) {
+      final items =
+          <({String key, String caption, Uint8List? bytes, File? file})>[];
+      final seenKeys = <String>{};
+      final rawThumbs = sub.payloadJson['photoThumbnails'];
+      if (rawThumbs is Map) {
+        for (final entry in rawThumbs.entries) {
+          final rawKey = entry.key.toString();
+          if (CloudSubmission.isSidecarPhotoKey(rawKey)) continue;
+          final normKey = CloudSubmission.normalizePhotoKey(rawKey);
+          if (!seenKeys.add(normKey)) continue;
+          Uint8List? decoded;
+          try {
+            decoded = base64Decode(entry.value.toString());
+          } catch (_) {}
+          items.add((
+            key: normKey,
+            caption: _formatSlotCaption(normKey),
+            bytes: decoded,
+            file: null,
+          ));
+        }
+      }
+      if (items.isEmpty && sub.photoDriveMap.isNotEmpty) {
+        for (final k in sub.photoDriveMap.keys) {
+          if (CloudSubmission.isSidecarPhotoKey(k)) continue;
+          final cleanKey = CloudSubmission.normalizePhotoKey(k);
+          if (!seenKeys.add(cleanKey)) continue;
+          for (final dir in dirs) {
+            final path1 = '${dir.path}/$cleanKey.jpg';
+            final path2 = '${dir.path}/$cleanKey';
+            if (s.hasPhotoAtPath(path1)) {
+              items.add((
+                key: cleanKey,
+                caption: _formatSlotCaption(cleanKey),
+                bytes: null,
+                file: File(path1),
+              ));
+              break;
+            } else if (s.hasPhotoAtPath(path2)) {
+              items.add((
+                key: cleanKey,
+                caption: _formatSlotCaption(cleanKey),
+                bytes: null,
+                file: File(path2),
+              ));
+              break;
+            }
+          }
+        }
+      }
+      previewItemsBySubId[sub.id] = items;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.85,
+        minChildSize: 0.5,
+        maxChildSize: 0.95,
+        expand: false,
+        builder: (ctx, scrollController) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0B3C7D).withValues(alpha: 0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.restore_page_rounded,
+                        color: Color(0xFF0B3C7D), size: 22),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Pulihkan Data & Info Perangkat (HP)',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                        Text(
+                          'Akun @${user?.username ?? 'tamu'} • HP Ini: ${s.currentDeviceDisplayLabel}',
+                          style: TextStyle(
+                              fontSize: 11.5, color: Colors.blueGrey.shade700),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (distinctDevices.length > 1) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.amber.shade300),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.devices_rounded,
+                          size: 16, color: Colors.amber.shade900),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Terdeteksi ${distinctDevices.length} HP/perangkat berbeda pada riwayat akun ini. Periksa badge HP pada tiap kartu di bawah sebelum memulihkan.',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.amber.shade900,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              const Divider(height: 1),
+              const SizedBox(height: 8),
+              Expanded(
+                child: ListView.builder(
+                  controller: scrollController,
+                  itemCount:
+                      deviceBackups.length + localBackups.length + list.length,
+                  itemBuilder: (_, i) {
+                    if (i < deviceBackups.length) {
+                      final dev = deviceBackups[i];
+                      final originLabel =
+                          CloudSubmission.formatDeviceOriginLabel(
+                        deviceName: dev.deviceName,
+                        deviceId: dev.deviceId,
+                        currentDeviceId: s.currentDeviceId,
+                      );
+                      final isUnknown =
+                          dev.deviceName.isEmpty && dev.deviceId.isEmpty;
+                      final dtStr = dev.updatedAt.year > 1971
+                          ? dev.updatedAt.toLocal().toString().substring(0, 16)
+                          : '-';
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        elevation: 1.5,
+                        color: dev.isCurrentDevice
+                            ? Colors.green.shade50
+                            : Colors.orange.shade50,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(
+                            color: dev.isCurrentDevice
+                                ? Colors.green.shade300
+                                : Colors.orange.shade300,
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildDeviceOriginBadge(
+                                originLabel,
+                                isCurrent: dev.isCurrentDevice,
+                                isUnknown: isUnknown,
+                                extraTag: dev.sourceLabel,
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '${dev.school} (Minggu ${dev.weekNumber})',
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13.5,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          'Diperbarui: $dtStr • Foto di Cloud: ${dev.syncedPhotoCount} • Tercatat photoMeta: ${dev.metaPhotoCount}',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: Colors.grey.shade800,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  FilledButton.tonal(
+                                    onPressed: () async {
+                                      Navigator.pop(ctx);
+                                      await _executeRestoreDeviceWorkspace(
+                                        dev.rawWorkspace,
+                                        originLabel,
+                                      );
+                                    },
+                                    child: const Text('Pulihkan',
+                                        style: TextStyle(fontSize: 11.5)),
+                                  ),
+                                ],
+                              ),
+                              if (dev.syncedPhotoCount == 0 &&
+                                  dev.metaPhotoCount > 0) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Catatan: Metadata ${dev.metaPhotoCount} foto tercatat, namun berkas fotonya belum pernah diunggah ke Cloud oleh HP asal (perlu update APK & buka online di HP tsb).',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: Colors.deepOrange.shade900,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+                    final localIdx = i - deviceBackups.length;
+                    if (localIdx < localBackups.length) {
+                      final snap = localBackups[localIdx];
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        elevation: 1,
+                        color: Colors.teal.shade50,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(color: Colors.teal.shade200),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildDeviceOriginBadge(
+                                'Lokal HP Ini • ${s.currentDeviceName}${CloudSubmission.shortDeviceTag(s.currentDeviceId).isNotEmpty ? " (${CloudSubmission.shortDeviceTag(s.currentDeviceId)})" : ""}',
+                                isCurrent: true,
+                                isUnknown: false,
+                                extraTag: 'Snapshot Lokal',
+                              ),
+                              const SizedBox(height: 4),
+                              ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                leading: CircleAvatar(
+                                  backgroundColor: Colors.teal.shade100,
+                                  child: Icon(Icons.save_as_rounded,
+                                      color: Colors.teal.shade900, size: 20),
+                                ),
+                                title: Text(
+                                  snap.title,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold, fontSize: 13),
+                                ),
+                                subtitle: Text(
+                                  '${snap.subtitle}\nDiubah: ${snap.modifiedAt.toLocal().toString().substring(0, 16)}',
+                                  style: TextStyle(
+                                      fontSize: 11, color: Colors.grey.shade700),
+                                ),
+                                isThreeLine: true,
+                                trailing: FilledButton.tonal(
+                                  onPressed: () async {
+                                    Navigator.pop(ctx);
+                                    final r = await s.restoreLocalSnapshot(
+                                      snap.path,
+                                      snap.programType,
+                                    );
+                                    if (mounted) {
+                                      setState(() {});
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(r.message),
+                                          backgroundColor: r.ok
+                                              ? Colors.green.shade700
+                                              : Colors.red.shade700,
+                                        ),
+                                      );
+                                    }
+                                  },
+                                  child: const Text('Pulihkan',
+                                      style: TextStyle(fontSize: 11.5)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+                    final sub = list[localIdx - localBackups.length];
+                    final previews = previewItemsBySubId[sub.id] ?? const [];
+                    final originText = CloudSubmission.formatDeviceOriginLabel(
+                      deviceName: sub.deviceName,
+                      deviceId: sub.deviceId,
+                      currentDeviceId: s.currentDeviceId,
+                    );
+                    final isUnknownDev =
+                        sub.deviceName.isEmpty && sub.deviceId.isEmpty;
+                    final isCurrentDev = sub.deviceId.isNotEmpty &&
+                        sub.deviceId == s.currentDeviceId;
+
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      elevation: 2,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: BorderSide(color: Colors.blue.shade100),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildDeviceOriginBadge(
+                              'Dikirim dari: $originText',
+                              isCurrent: isCurrentDev,
+                              isUnknown: isUnknownDev,
+                              extraTag: sub.photoDriveMap.isNotEmpty
+                                  ? 'Drive & Spreadsheet'
+                                  : 'Firebase Cloud',
+                            ),
+                            const SizedBox(height: 8),
+                            // Header baris laporan
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                CircleAvatar(
+                                  radius: 20,
+                                  backgroundColor: Colors.blue.shade50,
+                                  child: const Icon(Icons.cloud_done_rounded,
+                                      color: Color(0xFF0B3C7D), size: 22),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${sub.programName} • ${sub.title}',
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13.5),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Minggu ${sub.weekNumber} • ${sub.photoDriveMap.isNotEmpty ? sub.photoDriveMap.length : previews.length} Foto • ${sub.updatedAt.toLocal().toString().substring(0, 16)}',
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            color: Colors.grey.shade700),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+
+                            // Preview Foto Langsung (Point 7)
+                            const SizedBox(height: 10),
+                            if (previews.isNotEmpty) ...[
+                              Row(
+                                children: [
+                                  const Icon(Icons.photo_library_outlined,
+                                      size: 14, color: Color(0xFF0B3C7D)),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Preview Seluruh Foto Lapangan (${previews.length}):',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF0B3C7D),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              SizedBox(
+                                height: 95,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: previews.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(width: 8),
+                                  itemBuilder: (c, idx) {
+                                    final item = previews[idx];
+
+                                    return InkWell(
+                                      onTap: () async {
+                                        if (item.bytes != null) {
+                                          _previewImageDialog(
+                                              item.bytes!, item.caption);
+                                        } else if (item.file != null &&
+                                            item.file!.existsSync()) {
+                                          final b = await item.file!.readAsBytes();
+                                          if (mounted) {
+                                            _previewImageDialog(b, item.caption);
+                                          }
+                                        }
+                                      },
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        width: 82,
+                                        decoration: BoxDecoration(
+                                          color: Colors.grey.shade100,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          border: Border.all(
+                                              color: Colors.black12),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            Expanded(
+                                              child: ClipRRect(
+                                                borderRadius:
+                                                    const BorderRadius.vertical(
+                                                        top: Radius.circular(7)),
+                                                child: item.bytes != null
+                                                    ? Image.memory(
+                                                        item.bytes!,
+                                                        fit: BoxFit.cover,
+                                                        cacheWidth: 180,
+                                                      )
+                                                    : (item.file != null
+                                                        ? Image.file(
+                                                            item.file!,
+                                                            fit: BoxFit.cover,
+                                                            cacheWidth: 180,
+                                                          )
+                                                        : const Icon(
+                                                            Icons
+                                                                .image_not_supported,
+                                                            size: 20,
+                                                            color: Colors.grey)),
+                                              ),
+                                            ),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                  horizontal: 3, vertical: 3),
+                                              color: Colors.white,
+                                              child: Text(
+                                                item.caption,
+                                                style: const TextStyle(
+                                                  fontSize: 8.5,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: Colors.black87,
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                textAlign: TextAlign.center,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ] else ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: Colors.grey.shade100,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.cloud_outlined,
+                                        size: 16, color: Colors.grey),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        'Tersedia ${sub.photoDriveMap.length} berkas foto tersimpan di Google Drive.',
+                                        style: const TextStyle(
+                                            fontSize: 11, color: Colors.grey),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+
+                            // Tombol Aksi: Review Foto HD & Pulihkan Data
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(vertical: 9),
+                                      shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(10)),
+                                      side: const BorderSide(color: Color(0xFF0B3C7D)),
+                                    ),
+                                    icon: const Icon(Icons.photo_library_outlined,
+                                        size: 16, color: Color(0xFF0B3C7D)),
+                                    label: Text(
+                                      'Review Foto HD (${sub.photoDriveMap.isNotEmpty ? sub.photoDriveMap.length : previews.length})',
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 11.5,
+                                          color: Color(0xFF0B3C7D)),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    onPressed: () {
+                                      openSubmissionPhotoGallery(context, s, sub);
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: const Color(0xFF0B3C7D),
+                                      padding: const EdgeInsets.symmetric(vertical: 9),
+                                      shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(10)),
+                                    ),
+                                    icon: const Icon(Icons.download_for_offline_rounded,
+                                        size: 16),
+                                    label: const Text(
+                                      'Pulihkan Data',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    onPressed: () async {
+                                      Navigator.pop(ctx);
+                                      await _executeRestoreSubmission(sub);
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _executeRestoreSubmission(CloudSubmission sub) =>
+      _executeRestoreWithDialog(
+        initialMessage: 'Mengekstrak data ${sub.programName}...',
+        task: (onProgress) => s.restoreSubmissionToLocal(
+          sub,
+          onProgress: onProgress,
+        ),
+      );
+
+  Future<void> _executeRestoreDeviceWorkspace(
+    Map<String, dynamic> ws,
+    String originLabel,
+  ) =>
+      _executeRestoreWithDialog(
+        initialMessage: 'Memulihkan workspace dari $originLabel...',
+        task: (onProgress) => s.restoreCloudDeviceWorkspace(
+          ws,
+          onProgress: onProgress,
+        ),
+      );
+
+  Future<void> _executeRestoreWithDialog({
+    required String initialMessage,
+    required Future<dynamic> Function(void Function(String) onProgress) task,
+  }) async {
+    final progressNotifier = ValueNotifier<String>(initialMessage);
+    bool isDone = false;
+    bool isSuccess = false;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (dlgCtx, setDlgState) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          content: ValueListenableBuilder<String>(
+            valueListenable: progressNotifier,
+            builder: (context, msg, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(height: 12),
+                if (!isDone)
+                  const CircularProgressIndicator(
+                    strokeWidth: 3,
+                    valueColor:
+                        AlwaysStoppedAnimation<Color>(Color(0xFF0B3C7D)),
+                  )
+                else
+                  Icon(
+                    isSuccess
+                        ? Icons.check_circle_rounded
+                        : Icons.info_outline_rounded,
+                    color: isSuccess ? Colors.green : Colors.orange,
+                    size: 48,
+                  ),
+                const SizedBox(height: 16),
+                Text(
+                  isDone ? 'Pemulihan Selesai' : 'Sedang Memulihkan Data...',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  msg,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    try {
+      final r = await task((m) {
+        progressNotifier.value = m;
+      });
+      isSuccess = r.ok == true;
+      isDone = true;
+      final msg = r.message?.toString() ?? '';
+      progressNotifier.value =
+          msg.isNotEmpty ? msg : 'Data dan foto berhasil dipulihkan!';
+    } catch (e) {
+      isSuccess = false;
+      isDone = true;
+      progressNotifier.value = 'Gagal memulihkan data: $e';
+    }
+
+    await Future.delayed(const Duration(milliseconds: 900));
+    if (mounted && Navigator.canPop(context)) {
+      Navigator.pop(context); // Close dialog
+    }
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(progressNotifier.value),
+          backgroundColor:
+              isSuccess ? Colors.green.shade700 : Colors.red.shade700,
+        ),
+      );
+    }
   }
 
   Future<void> _showCreateCustomDialog({CustomProgram? existing}) async {
@@ -605,7 +1478,9 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
         ? s.activeSlotsForSheet(todayIdx).where(s.hasPhoto).length
         : 0;
     final revitActs = todayIdx < s.project.days.length
-        ? s.project.days[todayIdx].acts.where((a) => a.note.trim().isNotEmpty).length
+        ? s.project.days[todayIdx].acts
+            .where((a) => a.text.trim().isNotEmpty || a.note.trim().isNotEmpty)
+            .length
         : 0;
     final isRevitSent = s.cloudSubmissions.any((sub) =>
         sub.programType == 'revitalisasi' &&
@@ -614,12 +1489,8 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
         sub.updatedAt.month == now.month);
 
     // Status Rehabilitasi
-    final rehabPhotos = s.hasDir
-        ? List.generate(
-            6,
-            (k) => File('${s.rehabPhotoDir.path}/rehab_H${todayIdx + 1}_${k + 1}.jpg').existsSync(),
-          ).where((e) => e).length
-        : 0;
+    final rehabPhotos =
+        s.hasDir ? s.countRehabDayPhotos(todayIdx) : 0;
     final rehabActs = todayIdx < s.rehabProject.days.length
         ? s.rehabProject.days[todayIdx].activities.where((a) => a.trim().isNotEmpty).length
         : 0;
@@ -725,7 +1596,8 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
                         minimumSize: const Size(0, 28),
                       ),
-                      onPressed: () => _syncProgram('revitalisasi'),
+                      onPressed: () =>
+                          _syncProgram('revitalisasi', dayIndex: todayIdx),
                       child: Text(isRevitSent ? 'Kirim Ulang' : 'Kirim Sekarang', style: const TextStyle(fontSize: 11)),
                     ),
                   ],
@@ -774,7 +1646,8 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
                         minimumSize: const Size(0, 28),
                       ),
-                      onPressed: () => _syncProgram('rehabilitasi'),
+                      onPressed: () =>
+                          _syncProgram('rehabilitasi', dayIndex: todayIdx),
                       child: Text(isRehabSent ? 'Kirim Ulang' : 'Kirim Sekarang', style: const TextStyle(fontSize: 11)),
                     ),
                   ],
@@ -870,12 +1743,41 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                           ),
                         ),
                         IconButton(
+                          tooltip: 'Perbaiki & Pulihkan Data Saya dari Cloud',
+                          onPressed: _busyCloud || user == null
+                              ? null
+                              : () async {
+                                  final messenger =
+                                      ScaffoldMessenger.of(context);
+                                  HapticFeedback.lightImpact();
+                                  setState(() => _busyCloud = true);
+                                  final res = await s
+                                      .syncUserWorkspaceFromCloud(user);
+                                  if (!mounted) return;
+                                  setState(() => _busyCloud = false);
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                      content: Text(res.message),
+                                      backgroundColor: res.ok
+                                          ? Colors.green.shade700
+                                          : Colors.orange.shade800,
+                                    ),
+                                  );
+                                },
+                          icon: const Icon(Icons.cloud_download_outlined,
+                              color: Colors.white),
+                        ),
+                        IconButton(
                           tooltip: 'Segarkan Data & Status Sinkronisasi',
                           onPressed: () async {
                             final messenger = ScaffoldMessenger.of(context);
                             HapticFeedback.lightImpact();
                             setState(() => _busyCloud = true);
-                            await s.fetchCloudSubmissions();
+                            if (user != null) {
+                              await s.syncUserWorkspaceFromCloud(user);
+                            } else {
+                              await s.fetchCloudSubmissions();
+                            }
                             await _flushOfflineQueue(silentIfEmpty: true);
                             if (!mounted) return;
                             setState(() => _busyCloud = false);
@@ -931,16 +1833,25 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
             ),
           ),
 
-          if (_busyCloud)
+          if (_busyCloud || s.isCloudPhotoSyncing)
             LinearProgressIndicator(
               minHeight: 3,
+              value: (!_busyCloud &&
+                      s.isCloudPhotoSyncing &&
+                      s.cloudSyncTotalPhotos > 0)
+                  ? (s.cloudSyncDonePhotos / s.cloudSyncTotalPhotos)
+                      .clamp(0.0, 1.0)
+                  : null,
               backgroundColor: Colors.blue.shade100,
             ),
-          if (_busyCloud && _cloudMsg.isNotEmpty)
+          if ((_busyCloud && _cloudMsg.isNotEmpty) ||
+              (s.isCloudPhotoSyncing && s.cloudSyncStatusMessage.isNotEmpty))
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Text(
-                _cloudMsg,
+                _busyCloud && _cloudMsg.isNotEmpty
+                    ? _cloudMsg
+                    : s.cloudSyncStatusMessage,
                 style: TextStyle(fontSize: 12, color: Colors.blue.shade900),
               ),
             ),
@@ -949,6 +1860,39 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                if (s.lastCloudSyncNotice.isNotEmpty) ...[
+                  Card(
+                    color: Colors.blue.shade50,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(color: Colors.blue.shade300),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.info_outline_rounded,
+                            color: Colors.blue.shade900,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              s.lastCloudSyncNotice,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.blue.shade900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
                 if (s.pendingSyncQueue.isNotEmpty) ...[
                   Card(
                     color: Colors.amber.shade50,
@@ -1058,12 +2002,15 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                               children: [
                                 Row(
                                   children: [
-                                    Text(
-                                      'Uji Prototype: Kirim ke Admin',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 13.5,
-                                        color: Color(0xFF1E3A8A),
+                                    Flexible(
+                                      child: Text(
+                                        'Uji Prototype: Kirim ke Admin',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13.5,
+                                          color: Color(0xFF1E3A8A),
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
                                     SizedBox(width: 6),
@@ -1147,13 +2094,59 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                     ],
                   ],
                 ),
+                if (_isAllowed('dok_harian') || _isAllowed('0_50_100')) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      if (_isAllowed('dok_harian'))
+                        Expanded(
+                          child: _bcaTile(
+                            icon: Icons.calendar_view_day_rounded,
+                            color: const Color(0xFF0F4C97),
+                            title: 'Dok. Harian',
+                            subtitle: '6 Foto / Hal',
+                            onTap: () async {
+                              await Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => DailyDocScreen(store: s),
+                                ),
+                              );
+                              if (mounted) setState(() {});
+                            },
+                          ),
+                        ),
+                      if (_isAllowed('dok_harian') && _isAllowed('0_50_100'))
+                        const SizedBox(width: 10),
+                      if (_isAllowed('0_50_100'))
+                        Expanded(
+                          child: _bcaTile(
+                            icon: Icons.pie_chart_rounded,
+                            color: const Color(0xFFD84315),
+                            title: '0 50 100',
+                            subtitle: 'Progres Fisik',
+                            onTap: () async {
+                              await Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => Progress050100Screen(store: s),
+                                ),
+                              );
+                              if (mounted) setState(() {});
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 18),
 
                 // Detail Kartu Revitalisasi
                 if (_isAllowed('revitalisasi'))
                   _programStatusCard(
                     title: 'Revitalisasi • ${s.project.school}',
-                    subtitle: 'Minggu ${s.project.minggu} • $revitPhotoCount foto GPS terpasang',
+                    subtitle:
+                        'Minggu ${s.project.minggu} (${formatWeekRangeId(s.project.mulai)}) • $revitPhotoCount foto GPS',
                     color: const Color(0xFF1565C0),
                     icon: Icons.school_rounded,
                     onOpen: () async {
@@ -1181,7 +2174,7 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                   _programStatusCard(
                     title: 'Rehabilitasi • ${rehab.namaPekerjaan}',
                     subtitle:
-                        'Minggu ${rehab.minggu} • Realisasi ${rehab.totalSdMingguIni.toStringAsFixed(2)}% • $rehabPhotoCount foto',
+                        'Minggu ${rehab.minggu} (${formatWeekRangeId(rehab.mulai)}) • ${rehab.totalSdMingguIni.toStringAsFixed(2)}% • $rehabPhotoCount foto',
                     color: const Color(0xFF00796B),
                     icon: Icons.apartment_rounded,
                     onOpen: () async {
@@ -1206,6 +2199,74 @@ class _UserDashboardScreenState extends State<UserDashboardScreen> {
                       ),
                       onBuildXlsx: (sz) => s.exportRehabXlsx(size: sz),
                       onBuildPdf: (sz) => s.exportRehabPdf(size: sz),
+                    ),
+                  ),
+
+                // Detail Kartu Dokumentasi Harian
+                if (_isAllowed('dok_harian'))
+                  _programStatusCard(
+                    title:
+                        'Dokumentasi Harian • ${s.dailyDocProject.pekerjaan.isNotEmpty ? s.dailyDocProject.pekerjaan : "Pekerjaan Harian"}',
+                    subtitle:
+                        'Tgl ${formatShortDateId(s.dailyDocProject.tanggal)} • ${s.dailyDocProject.pages.length} Halaman • ${s.countAllDailyDocPhotos()} foto',
+                    color: const Color(0xFF0F4C97),
+                    icon: Icons.calendar_view_day_rounded,
+                    onOpen: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => DailyDocScreen(store: s),
+                        ),
+                      );
+                      if (mounted) setState(() {});
+                    },
+                    onSync: () => _syncProgram('dok_harian'),
+                    onExport: () => showCanvaExportSheet(
+                      context,
+                      title: 'Unduh Dokumentasi Pekerjaan Harian',
+                      subtitle: s.dailyDocProject.pekerjaan,
+                      photoCount: s.countAllDailyDocPhotos(),
+                      folderContext: const ExportFolderContext(
+                        programName: 'Dokumentasi Harian',
+                        weekNumber: 1,
+                        dayName: 'Harian',
+                      ),
+                      onBuildXlsx: (sz) => s.exportDailyDocXlsx(size: sz),
+                      onBuildPdf: (sz) => s.exportDailyDocPdf(size: sz),
+                    ),
+                  ),
+
+                // Detail Kartu 0 50 100
+                if (_isAllowed('0_50_100'))
+                  _programStatusCard(
+                    title:
+                        '0 50 100 • ${s.progress050100Project.pekerjaan.isNotEmpty ? s.progress050100Project.pekerjaan : "Progres Fisik"}',
+                    subtitle:
+                        'Tgl ${formatShortDateId(s.progress050100Project.tanggal)} • ${s.progress050100Project.pages.length} Halaman • ${s.countAllProgress050100Photos()} foto',
+                    color: const Color(0xFFD84315),
+                    icon: Icons.pie_chart_rounded,
+                    onOpen: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => Progress050100Screen(store: s),
+                        ),
+                      );
+                      if (mounted) setState(() {});
+                    },
+                    onSync: () => _syncProgram('0_50_100'),
+                    onExport: () => showCanvaExportSheet(
+                      context,
+                      title: 'Unduh Dokumentasi 0% 50% 100%',
+                      subtitle: s.progress050100Project.pekerjaan,
+                      photoCount: s.countAllProgress050100Photos(),
+                      folderContext: const ExportFolderContext(
+                        programName: '0 50 100',
+                        weekNumber: 1,
+                        dayName: 'Progres Fisik',
+                      ),
+                      onBuildXlsx: (sz) => s.exportProgress050100Xlsx(size: sz),
+                      onBuildPdf: (sz) => s.exportProgress050100Pdf(size: sz),
                     ),
                   ),
 

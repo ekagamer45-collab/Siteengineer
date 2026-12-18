@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'image_scale.dart';
 
 /// Data ringkas untuk stampel GPS Map Camera pada pratinjau & hasil foto.
 class GpsStampPayload {
@@ -227,23 +228,28 @@ Future<ui.Image?> _decodeUiImage(Uint8List? bytes) async {
   double scale,
 }) _computeStampMetrics(int targetW, int targetH) {
   final isVertical = targetW < targetH;
-  final scaleByW = isVertical ? (targetW / 720.0) : (targetW / 1000.0);
-  final maxOverlayRatio = targetH * 0.28;
+  // Skala maptag dibuat sedikit lebih kompak (~14% lebih ramping) agar tidak mendominasi foto
+  // dan memberikan ruang aman dari tepi batas tabel laporan saat dicetak / diekspor
+  final scaleByW = (isVertical ? (targetW / 780.0) : (targetW / 1150.0)) * 0.90;
+  final maxOverlayRatio = targetH * 0.25;
   final rawScale = scaleByW;
-  final estOverlay = 180.0 * rawScale;
+  final estOverlay = 165.0 * rawScale;
   final scale = estOverlay > maxOverlayRatio && maxOverlayRatio > 40
       ? rawScale * (maxOverlayRatio / estOverlay)
       : rawScale;
 
-  final marginX = isVertical ? math.max(16.0 * scale, targetW * 0.035) : math.max(58.0 * scale, targetW * 0.08);
-  final marginBottom = 18.0 * scale;
-  final mapSize = 136.0 * scale;
-  final gap = 9.0 * scale;
+  // Margin samping dan bawah yang lebih lega sehingga maptag tidak pernah mepet / terpotong garis tabel
+  final marginX = isVertical
+      ? math.max(20.0 * scale, targetW * 0.05)
+      : math.max(52.0 * scale, targetW * 0.08);
+  final marginBottom = 48.0 * scale; // Margin aman dari batas bawah sel
+  final mapSize = 118.0 * scale; // Kotak peta lebih proporsional (sebelumnya 136)
+  final gap = 8.5 * scale;
   final availInner = math.max(120.0, targetW - marginX * 2 - mapSize - gap);
   final cardW = availInner;
   final cardH = mapSize;
-  final pillW = math.min(cardW * 0.65, 192.0 * scale);
-  final pillH = 26.0 * scale;
+  final pillW = math.min(cardW * 0.65, 172.0 * scale);
+  final pillH = 24.0 * scale;
   final pillGap = 4.0 * scale;
   final overlayH = cardH + pillH + pillGap + marginBottom + 8.0 * scale;
   return (
@@ -423,12 +429,12 @@ void _drawMapSquareContent(
     text: TextSpan(
       text: 'Google',
       style: TextStyle(
-        fontSize: 22.0 * scale,
+        fontSize: 19.5 * scale,
         fontWeight: FontWeight.w600,
         letterSpacing: -0.5,
         foreground: Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = (3.4 * scale).clamp(1.8, 6.5)
+          ..strokeWidth = (3.2 * scale).clamp(1.6, 6.0)
           ..color = const Color(0xD9000000),
       ),
     ),
@@ -438,7 +444,7 @@ void _drawMapSquareContent(
     text: TextSpan(
       text: 'Google',
       style: TextStyle(
-        fontSize: 22.0 * scale,
+        fontSize: 19.5 * scale,
         fontWeight: FontWeight.w600,
         letterSpacing: -0.5,
         color: Colors.white,
@@ -592,15 +598,15 @@ void _paintStampOnCanvas(
   final padY = 10.0 * scale;
   final textMaxW = (cardRect.width - padX * 2).clamp(80.0, 2000.0);
 
-  final flagW = 22.0 * scale;
-  final flagH = 14.0 * scale;
+  final flagW = 20.0 * scale;
+  final flagH = 13.0 * scale;
 
   final headTp = TextPainter(
     text: TextSpan(
       text: parsed.headline,
       style: TextStyle(
         color: Colors.white,
-        fontSize: 19.5 * scale,
+        fontSize: 17.5 * scale,
         fontWeight: FontWeight.w600,
         height: 1.15,
       ),
@@ -615,7 +621,7 @@ void _paintStampOnCanvas(
       text: parsed.fullAddress,
       style: TextStyle(
         color: const Color(0xF0FFFFFF),
-        fontSize: 11.8 * scale,
+        fontSize: 11.2 * scale,
         fontWeight: FontWeight.w400,
         height: 1.24,
       ),
@@ -630,7 +636,7 @@ void _paintStampOnCanvas(
       text: 'Lat ${stamp.lat.toStringAsFixed(6)}° Long ${stamp.lng.toStringAsFixed(6)}°',
       style: TextStyle(
         color: const Color(0xEEFFFFFF),
-        fontSize: 11.6 * scale,
+        fontSize: 11.2 * scale,
         fontWeight: FontWeight.w400,
         height: 1.24,
       ),
@@ -645,7 +651,7 @@ void _paintStampOnCanvas(
       text: formatGpsMapTimestamp(stamp.time),
       style: TextStyle(
         color: const Color(0xEEFFFFFF),
-        fontSize: 11.6 * scale,
+        fontSize: 11.2 * scale,
         fontWeight: FontWeight.w400,
         height: 1.24,
       ),
@@ -663,7 +669,7 @@ void _paintStampOnCanvas(
       text: 'Note : $noteStr',
       style: TextStyle(
         color: const Color(0xEEFFFFFF),
-        fontSize: 11.6 * scale,
+        fontSize: 11.2 * scale,
         fontWeight: FontWeight.w400,
         height: 1.24,
       ),
@@ -704,7 +710,7 @@ void _paintStampOnCanvas(
   }
 }
 
-/// Merender strip transparan PNG untuk bagian bawah foto hasil jepretan (resolusi tajam Full HD).
+/// Merender strip transparan PNG untuk bagian bawah foto hasil jepretan (resolusi tajam hingga 4K).
 /// Strip ini memiliki lebar tepat `targetW` dan tinggi secukupnya untuk menutup area kartu watermark.
 Future<Uint8List?> renderGpsStampOverlayPng({
   required int targetW,
@@ -744,7 +750,7 @@ Future<Uint8List?> renderGpsStampOverlayPng({
   }
 }
 
-/// Merender seluruh foto (crop/fit ke 1920px HD + watermark GPS Map Camera dalam 1 pass Skia C++)
+/// Merender foto hingga 4K + watermark GPS Map Camera dalam 1 pass Skia C++.
 /// sehingga proses jepret jauh lebih cepat daripada decode/resize pure-Dart.
 Future<({Uint8List rgba, int width, int height})?> renderStampedPhotoRgba({
   required Uint8List rawBytes,
@@ -765,18 +771,47 @@ Future<({Uint8List rgba, int width, int height})?> renderStampedPhotoRgba({
     final frame = await codec.getNextFrame();
     srcImg = frame.image;
 
-    final int targetW;
-    final int targetH;
-    if (aspect >= 1.0) {
-      targetW = 3840;
-      targetH = (3840 / aspect).round().clamp(120, 8000);
-    } else {
-      targetH = 3840;
-      targetW = (3840 * aspect).round().clamp(120, 8000);
-    }
     final double w = srcImg.width.toDouble();
     final double h = srcImg.height.toDouble();
     if (w <= 0 || h <= 0) return null;
+
+    double cropX = 0;
+    double cropY = 0;
+    double cropW = w;
+    double cropH = h;
+    if (!isFit) {
+      if (cropLeft != null && cropTop != null && cropWidth != null) {
+        cropX = (cropLeft * w).clamp(0.0, w - 1.0);
+        cropY = (cropTop * h).clamp(0.0, h - 1.0);
+        cropW = (cropWidth * w).clamp(1.0, w - cropX);
+        cropH = cropW / aspect;
+        if (cropY + cropH > h) {
+          cropH = (h - cropY).clamp(1.0, h);
+          cropW = (cropH * aspect).clamp(1.0, w - cropX);
+        }
+      } else if (w / h > aspect) {
+        cropW = h * aspect;
+        cropX = (w - cropW) / 2.0;
+      } else {
+        cropH = w / aspect;
+        cropY = (h - cropH) / 2.0;
+      }
+    }
+
+    final sourceLongSide = isFit ? math.max(w, h) : (aspect >= 1 ? cropW : cropH);
+    final longSide = math
+        .min(sourceLongSide.round(), kPhotoLongSide)
+        .clamp(1, kPhotoLongSide)
+        .toInt();
+    final int targetW;
+    final int targetH;
+    if (aspect >= 1.0) {
+      targetW = longSide;
+      targetH = (longSide / aspect).round().clamp(1, kPhotoLongSide);
+    } else {
+      targetH = longSide;
+      targetW = (longSide * aspect).round().clamp(1, kPhotoLongSide);
+    }
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(
@@ -808,33 +843,9 @@ Future<({Uint8List rgba, int width, int height})?> renderStampedPhotoRgba({
         imgPaint,
       );
     } else {
-      double cx, cy, cw, ch;
-      if (cropLeft != null && cropTop != null && cropWidth != null) {
-        cx = (cropLeft * w).clamp(0.0, w - 1.0);
-        cy = (cropTop * h).clamp(0.0, h - 1.0);
-        cw = (cropWidth * w).clamp(1.0, w - cx);
-        ch = cw / aspect;
-        if (cy + ch > h) {
-          ch = (h - cy).clamp(1.0, h);
-          cw = (ch * aspect).clamp(1.0, w - cx);
-        }
-      } else {
-        final srcAspect = w / h;
-        if (srcAspect > aspect) {
-          ch = h;
-          cw = h * aspect;
-          cx = (w - cw) / 2.0;
-          cy = 0.0;
-        } else {
-          cw = w;
-          ch = w / aspect;
-          cx = 0.0;
-          cy = (h - ch) / 2.0;
-        }
-      }
       canvas.drawImageRect(
         srcImg,
-        Rect.fromLTWH(cx, cy, cw, ch),
+        Rect.fromLTWH(cropX, cropY, cropW, cropH),
         Rect.fromLTWH(0, 0, targetW.toDouble(), targetH.toDouble()),
         imgPaint,
       );

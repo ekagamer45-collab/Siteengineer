@@ -11,6 +11,7 @@ import 'package:laporan_harian/custom_report_filler.dart';
 import 'package:laporan_harian/custom_xlsx_importer.dart';
 import 'package:laporan_harian/google_sheets_service.dart';
 import 'package:laporan_harian/gps_stamp.dart';
+import 'package:laporan_harian/image_scale.dart';
 import 'package:laporan_harian/models.dart';
 import 'package:laporan_harian/pdf_filler.dart';
 import 'package:laporan_harian/rehab_models.dart';
@@ -54,9 +55,12 @@ bool _isEmptyCell(String sheetXml, String ref) {
 }
 
 void main() {
-  test('XlsxFiller.build() fills all mapped cells, formulas, and photos accurately', () {
+  test(
+      'XlsxFiller.build() fills all mapped cells, formulas, and photos accurately',
+      () {
     final templateBytes = File('assets/template.xlsx').readAsBytesSync();
-    final cfg = jsonDecode(File('assets/config.json').readAsStringSync()) as Map<String, dynamic>;
+    final cfg = jsonDecode(File('assets/config.json').readAsStringSync())
+        as Map<String, dynamic>;
 
     final h1 = DayReport(
       workers: [
@@ -164,8 +168,10 @@ void main() {
       expect(_inlineStr(sheet1Xml, 'B12'), 'Mandor');
       expect(_isEmptyCell(sheet1Xml, 'D12'), isTrue);
       for (var r = 13; r <= 19; r++) {
-        expect(_isEmptyCell(sheet1Xml, 'B$r'), isTrue, reason: 'B$r harus kosong');
-        expect(_isEmptyCell(sheet1Xml, 'D$r'), isTrue, reason: 'D$r harus kosong');
+        expect(_isEmptyCell(sheet1Xml, 'B$r'), isTrue,
+            reason: 'B$r harus kosong');
+        expect(_isEmptyCell(sheet1Xml, 'D$r'), isTrue,
+            reason: 'D$r harus kosong');
       }
 
       // 5. Alat F10:F16, G10:G16
@@ -174,8 +180,10 @@ void main() {
       expect(_inlineStr(sheet1Xml, 'F11'), 'Cetok');
       expect(_inlineStr(sheet1Xml, 'G11'), '✓');
       for (var r = 12; r <= 16; r++) {
-        expect(_isEmptyCell(sheet1Xml, 'F$r'), isTrue, reason: 'F$r harus kosong');
-        expect(_isEmptyCell(sheet1Xml, 'G$r'), isTrue, reason: 'G$r harus kosong');
+        expect(_isEmptyCell(sheet1Xml, 'F$r'), isTrue,
+            reason: 'F$r harus kosong');
+        expect(_isEmptyCell(sheet1Xml, 'G$r'), isTrue,
+            reason: 'G$r harus kosong');
       }
 
       // 6. Material 1-10 (I10:I19, J10:J19) dan 11-14 (L10:L13, P10:P13)
@@ -205,17 +213,18 @@ void main() {
       expect(_isEmptyCell(sheet1Xml, 'M17'), isTrue);
       expect(_isEmptyCell(sheet1Xml, 'N17'), isTrue);
       expect(_inlineStr(sheet1Xml, 'O17'), '✓');
-      // Baris 18 (idx 3 = -1 kosong): semua kosong
-      expect(_isEmptyCell(sheet1Xml, 'M18'), isTrue);
+      // Baris 18 (idx 3 = 0 Cerah): M18='✓', N18 kosong, O18 kosong
+      expect(_inlineStr(sheet1Xml, 'M18'), '✓');
       expect(_isEmptyCell(sheet1Xml, 'N18'), isTrue);
       expect(_isEmptyCell(sheet1Xml, 'O18'), isTrue);
-      // Baris 19 (idx 4 = 0 Cerah): M19='✓'
-      expect(_inlineStr(sheet1Xml, 'M19'), '✓');
+      // Baris 19 (idx 4 = kosong): semua kosong
+      expect(_isEmptyCell(sheet1Xml, 'M19'), isTrue);
       expect(_isEmptyCell(sheet1Xml, 'N19'), isTrue);
       expect(_isEmptyCell(sheet1Xml, 'O19'), isTrue);
 
       // 8. Kegiatan baris 23-28 (B uraian, L volume, M satuan, N kendala)
-      expect(_inlineStr(sheet1Xml, 'B23'), 'Pemasangan dinding bata &amp; plesteran');
+      expect(_inlineStr(sheet1Xml, 'B23'),
+          'Pemasangan dinding bata &amp; plesteran');
       expect(_valStr(sheet1Xml, 'L23'), '12.5');
       expect(_inlineStr(sheet1Xml, 'M23'), 'm2');
       expect(_inlineStr(sheet1Xml, 'N23'), 'Aman terkendali');
@@ -261,7 +270,8 @@ void main() {
       };
       expect(singleFiles.containsKey('xl/worksheets/sheet1.xml'), isTrue);
       for (var sIdx = 2; sIdx <= 7; sIdx++) {
-        expect(singleFiles.containsKey('xl/worksheets/sheet$sIdx.xml'), isFalse);
+        expect(
+            singleFiles.containsKey('xl/worksheets/sheet$sIdx.xml'), isFalse);
       }
       final singleWb = utf8.decode(singleFiles['xl/workbook.xml']!);
       expect(singleWb, contains('name="H1"'));
@@ -271,7 +281,56 @@ void main() {
     }
   });
 
-  test('preparePhoto() respects EXIF orientation and crops to slot aspect ratio', () {
+  test(
+      'XlsxFiller preserves overflow tools and activities on an appendix sheet',
+      () {
+    final templateBytes = File('assets/template.xlsx').readAsBytesSync();
+    final cfg = jsonDecode(File('assets/config.json').readAsStringSync())
+        as Map<String, dynamic>;
+    final day = DayReport(
+      tools: List.generate(10, (i) => 'Alat ${i + 1}'),
+      acts: List.generate(10, (i) => Activity(text: 'Kegiatan ${i + 1}')),
+    );
+    final project = Project(
+      school: 'Sekolah',
+      npsn: '12345678',
+      kab: 'Kabupaten',
+      prov: 'Provinsi',
+      ketua: 'Ketua',
+      pengawas: 'Pengawas',
+      minggu: 1,
+      bulan: 1,
+      mulai: DateTime(2026, 1, 5),
+      toolsMaster: const [],
+      materialsMaster: const [],
+      days: [day, ...List.generate(6, (_) => DayReport())],
+    );
+
+    final bytes = XlsxFiller.build(
+      Uint8List.fromList(templateBytes),
+      cfg,
+      project.toJson(),
+      Directory.systemTemp.path,
+    );
+    final zip = ZipDecoder().decodeBytes(bytes);
+    final files = <String, List<int>>{
+      for (final file in zip.files)
+        if (file.isFile) file.name: file.content as List<int>,
+    };
+    final workbook = utf8.decode(files['xl/workbook.xml']!);
+    expect(workbook, contains('name="Lampiran H1"'));
+
+    final appendix = utf8.decode(files['xl/worksheets/sheet8.xml']!);
+    expect(appendix, contains('Alat 8'));
+    expect(appendix, contains('Alat 10'));
+    expect(appendix, contains('Kegiatan 7'));
+    expect(appendix, contains('Kegiatan 10'));
+    expect(files.containsKey('xl/worksheets/sheet9.xml'), isFalse);
+  });
+
+  test(
+      'preparePhoto() respects EXIF orientation and crops to slot aspect ratio',
+      () {
     // Buat gambar 400x800 (portrait) dengan orientasi EXIF 6 (90 CW -> efektif 800x400 landscape)
     final src = img.Image(width: 400, height: 800);
     img.fill(src, color: img.ColorRgb8(200, 100, 50));
@@ -280,10 +339,10 @@ void main() {
 
     final result = preparePhoto(rawJpg, 2.0);
     final outImg = img.decodeImage(result)!;
-    // Setelah bakeOrientation (800x400) dan crop aspect 2.0 -> distandarisasi 1920x960 Full HD agar pas bingkai Excel
+    // Setelah bakeOrientation (800x400) dan crop aspect 2.0, jangan memperbesar foto kecil.
     expect(outImg.width / outImg.height, closeTo(2.0, 0.05));
-    expect(outImg.width, 1920);
-    expect(outImg.height, 960);
+    expect(outImg.width, 800);
+    expect(outImg.height, 400);
 
     // Uji dengan CropRect manual (zoom 2x di bagian tengah)
     final croppedResult = preparePhoto(
@@ -292,12 +351,87 @@ void main() {
       const CropRect(left: 0.25, top: 0.25, width: 0.5, height: 0.5),
     );
     final croppedImg = img.decodeImage(croppedResult)!;
-    expect(croppedImg.width, 1920);
-    expect(croppedImg.height, 960);
+    expect(croppedImg.width, 400);
+    expect(croppedImg.height, 200);
     expect(croppedImg.width / croppedImg.height, closeTo(2.0, 0.05));
   });
 
-  test('prepareWatermarkedPhoto() matches slot aspect ratio and handles empty or full address cleanly', () {
+  test('native camera rendering retains detail up to 4K without upscaling',
+      () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final large = img.Image(width: 2400, height: 1600);
+    img.fill(large, color: img.ColorRgb8(80, 120, 160));
+    final largeResult = await renderStampedPhotoRgba(
+      rawBytes: Uint8List.fromList(img.encodeJpg(large)),
+      aspect: 16 / 9,
+    );
+    expect(largeResult?.width, 2400);
+    expect(largeResult?.height, 1350);
+
+    final veryLarge = img.Image(width: 5000, height: 3500);
+    img.fill(veryLarge, color: img.ColorRgb8(80, 120, 160));
+    final cappedResult = await renderStampedPhotoRgba(
+      rawBytes: Uint8List.fromList(img.encodeJpg(veryLarge)),
+      aspect: 16 / 9,
+    );
+    expect(cappedResult?.width, 3840);
+    expect(cappedResult?.height, 2160);
+
+    final small = img.Image(width: 800, height: 600);
+    img.fill(small, color: img.ColorRgb8(80, 120, 160));
+    final smallResult = await renderStampedPhotoRgba(
+      rawBytes: Uint8List.fromList(img.encodeJpg(small)),
+      aspect: 16 / 9,
+    );
+    expect(smallResult?.width, 800);
+    expect(smallResult?.height, 450);
+  });
+
+  test('large exports use the original photo instead of the 1280px sidecar',
+      () {
+    final tempDir = Directory.systemTemp.createTempSync('photo_export_source_');
+    try {
+      final originalImage = img.Image(width: 3840, height: 2160);
+      img.fill(originalImage, color: img.ColorRgb8(80, 120, 160));
+      final original = File('${tempDir.path}/photo.jpg')
+        ..writeAsBytesSync(img.encodeJpg(originalImage, quality: 95));
+      final sidecarImage = img.Image(width: 1280, height: 720);
+      img.fill(sidecarImage, color: img.ColorRgb8(80, 120, 160));
+      final sidecar = hdSidecarFile(original)
+        ..writeAsBytesSync(img.encodeJpg(sidecarImage, quality: 80));
+
+      expect(exportSourceFor(original, 1920).path, original.path);
+      expect(exportSourceFor(original, 1280).path, sidecar.path);
+
+      final packed = encodeExportPhotosWithBudget(
+        keyToFilePath: {'photo': original.path},
+        desiredMaxWidth: 2560,
+        desiredQuality: 95,
+        photoBudgetBytes: 1024 * 1024,
+      );
+      final dimensions = jpegDimensions(packed.photos['photo']!);
+      expect(dimensions?.width, 2560);
+      expect(dimensions?.height, 1440);
+    } finally {
+      tempDir.deleteSync(recursive: true);
+    }
+  });
+
+  test('Excel slot processing does not upscale small source photos', () {
+    final small = img.Image(width: 800, height: 600);
+    img.fill(small, color: img.ColorRgb8(80, 120, 160));
+    final output = prepareSlotJpegForExcel(
+      Uint8List.fromList(img.encodeJpg(small, quality: 95)),
+      maxWidth: 1920,
+      quality: 95,
+    );
+
+    expect(jpegDimensions(output)?.width, lessThanOrEqualTo(800));
+  });
+
+  test(
+      'prepareWatermarkedPhoto() matches slot aspect ratio and handles empty or full address cleanly',
+      () {
     // Buat gambar 1200x1600 dengan warna terang seragam
     final src = img.Image(width: 1200, height: 1600);
     img.fill(src, color: img.ColorRgb8(220, 230, 240));
@@ -318,12 +452,14 @@ void main() {
 
     final outOffline = prepareWatermarkedPhoto(rawJpg, slotAspect, wmOffline);
     final decodedOffline = img.decodeImage(outOffline)!;
-    expect(decodedOffline.width, 1920);
-    expect(decodedOffline.width / decodedOffline.height, closeTo(slotAspect, 0.01));
+    expect(decodedOffline.width, 1200);
+    expect(decodedOffline.width / decodedOffline.height,
+        closeTo(slotAspect, 0.01));
 
     // Pastikan bagian dalam kartu watermark telah digambari latar gelap transparan
     final topPixel = decodedOffline.getPixel(500, 20);
-    final bottomPixel = decodedOffline.getPixel(500, decodedOffline.height - 35);
+    final bottomPixel =
+        decodedOffline.getPixel(500, decodedOffline.height - 35);
     expect(bottomPixel.r, lessThan(topPixel.r));
 
     // 2. Uji dengan alamat lengkap dari geocoding & satelit tile
@@ -334,16 +470,19 @@ void main() {
       time: DateTime.utc(2026, 11, 8, 2, 30, 15),
       slotLabel: '1. Pekerjaan Bongkaran – Foto 1',
       schoolName: 'SDN BAKALAN',
-      address: 'Jl. Raya Bakalan No. 10, Kec. Gondang, Kab. Mojokerto, Jawa Timur',
+      address:
+          'Jl. Raya Bakalan No. 10, Kec. Gondang, Kab. Mojokerto, Jawa Timur',
     );
 
     final outOnline = prepareWatermarkedPhoto(rawJpg, slotAspect, wmOnline);
     final decodedOnline = img.decodeImage(outOnline)!;
-    expect(decodedOnline.width, 1920);
-    expect(decodedOnline.width / decodedOnline.height, closeTo(slotAspect, 0.01));
+    expect(decodedOnline.width, 1200);
+    expect(
+        decodedOnline.width / decodedOnline.height, closeTo(slotAspect, 0.01));
   });
 
-  test('Project.fromJson() supports legacy project.json and persists photoMeta', () {
+  test('Project.fromJson() supports legacy project.json and persists photoMeta',
+      () {
     final legacyJson = <String, dynamic>{
       'school': 'SDN BAKALAN',
       'npsn': '20502848',
@@ -386,7 +525,9 @@ void main() {
     expect(roundTrip.photoMeta['H1_01']?.address, 'Mojokerto');
   });
 
-  test('buildBackupZip() and validateBackupZip() package and validate project + photos', () {
+  test(
+      'buildBackupZip() and validateBackupZip() package and validate project + photos',
+      () {
     final tempDir = Directory.systemTemp.createTempSync('backup_test_');
     try {
       final canvas = img.Image(width: 200, height: 100);
@@ -424,9 +565,13 @@ void main() {
     }
   });
 
-  test('verifyTemplateConsistency() validates config.json against template.xlsx', () {
-    final templateBytes = Uint8List.fromList(File('assets/template.xlsx').readAsBytesSync());
-    final rawCfg = jsonDecode(File('assets/config.json').readAsStringSync()) as Map<String, dynamic>;
+  test(
+      'verifyTemplateConsistency() validates config.json against template.xlsx',
+      () {
+    final templateBytes =
+        Uint8List.fromList(File('assets/template.xlsx').readAsBytesSync());
+    final rawCfg = jsonDecode(File('assets/config.json').readAsStringSync())
+        as Map<String, dynamic>;
     final cfg = AppConfig(rawCfg);
 
     // Harus cocok tanpa isu untuk template.xlsx dan config.json saat ini
@@ -442,9 +587,11 @@ void main() {
     expect(issues.first, contains('slot_tidak_ada.jpeg'));
   });
 
-  test('XlsxFiller supports custom rooms and signature modes (custom and none)', () {
+  test('XlsxFiller supports custom rooms and signature modes (custom and none)',
+      () {
     final templateBytes = File('assets/template.xlsx').readAsBytesSync();
-    final cfg = jsonDecode(File('assets/config.json').readAsStringSync()) as Map<String, dynamic>;
+    final cfg = jsonDecode(File('assets/config.json').readAsStringSync())
+        as Map<String, dynamic>;
 
     final tempDir = Directory.systemTemp.createTempSync('sig_room_test_');
     try {
@@ -473,7 +620,12 @@ void main() {
           RoomConfig(
             id: 'r_kampus',
             name: 'RUANG KAMPUS',
-            views: ['(TAMPAK DEPAN)', '(TAMPAK SAMPING)', '(TAMPAK BELAKANG)', '(TAMPAK DALAM)'],
+            views: [
+              '(TAMPAK DEPAN)',
+              '(TAMPAK SAMPING)',
+              '(TAMPAK BELAKANG)',
+              '(TAMPAK DALAM)'
+            ],
           ),
           RoomConfig(
             id: 'r_toilet',
@@ -521,30 +673,39 @@ void main() {
         singleDayIndex: 0,
       );
       final noneZip = ZipDecoder().decodeBytes(noneBytes);
-      final noneDw1 = utf8.decode(noneZip.files.firstWhere((f) => f.name == 'xl/drawings/drawing1.xml').content as List<int>);
+      final noneDw1 = utf8.decode(noneZip.files
+          .firstWhere((f) => f.name == 'xl/drawings/drawing1.xml')
+          .content as List<int>);
       expect(noneDw1.contains('<xdr:row>29</xdr:row>'), isFalse);
     } finally {
       tempDir.deleteSync(recursive: true);
     }
   });
 
-  test('PdfFiller.build() generates valid single-day and full-week PDF with photos & signatures', () async {
-    final cfg = jsonDecode(File('assets/config.json').readAsStringSync()) as Map<String, dynamic>;
-    final templateBytes = Uint8List.fromList(File('assets/template.xlsx').readAsBytesSync());
+  test(
+      'PdfFiller.build() generates valid single-day and full-week PDF with photos & signatures',
+      () async {
+    final cfg = jsonDecode(File('assets/config.json').readAsStringSync())
+        as Map<String, dynamic>;
+    final templateBytes =
+        Uint8List.fromList(File('assets/template.xlsx').readAsBytesSync());
 
     final tempDir = Directory.systemTemp.createTempSync('pdf_filler_test_');
     try {
       // Buat foto HD dummy (1920x998) untuk slot pertama hari pertama
       final dummyPhoto = img.Image(width: 1920, height: 998);
       img.fill(dummyPhoto, color: img.ColorRgb8(40, 120, 200));
-      final jpgBytes = Uint8List.fromList(img.encodeJpg(dummyPhoto, quality: 90));
-      final firstSlotId = (cfg['sheets'][0]['slots'] as List).first['id'] as String;
+      final jpgBytes =
+          Uint8List.fromList(img.encodeJpg(dummyPhoto, quality: 90));
+      final firstSlotId =
+          (cfg['sheets'][0]['slots'] as List).first['id'] as String;
       File('${tempDir.path}/$firstSlotId.jpg').writeAsBytesSync(jpgBytes);
 
       // Tanda tangan kustom
       final sigImg = img.Image(width: 200, height: 100);
       img.fill(sigImg, color: img.ColorRgb8(255, 255, 255));
-      img.drawLine(sigImg, x1: 20, y1: 80, x2: 180, y2: 20, color: img.ColorRgb8(0, 0, 0));
+      img.drawLine(sigImg,
+          x1: 20, y1: 80, x2: 180, y2: 20, color: img.ColorRgb8(0, 0, 0));
       final sigBytes = Uint8List.fromList(img.encodeJpg(sigImg, quality: 95));
       File('${tempDir.path}/ttd_ketua.jpg').writeAsBytesSync(sigBytes);
       File('${tempDir.path}/ttd_pengawas.jpg').writeAsBytesSync(sigBytes);
@@ -569,7 +730,11 @@ void main() {
       project.days[0].materials = ['Semen', 'Pasir'];
       project.days[0].weather = [0, 0, 1, 0, 2];
       project.days[0].acts = [
-        Activity(text: 'Pemasangan Rangka Atap', volume: '45', unit: 'm2', note: 'Lancar'),
+        Activity(
+            text: 'Pemasangan Rangka Atap',
+            volume: '45',
+            unit: 'm2',
+            note: 'Lancar'),
       ];
 
       // 1. Single-day PDF (Hari 1 saja)
@@ -580,7 +745,8 @@ void main() {
         tempDir.path,
         singleDayIndex: 0,
       );
-      expect(utf8.decode(singlePdf.sublist(0, 5), allowMalformed: true), '%PDF-');
+      expect(
+          utf8.decode(singlePdf.sublist(0, 5), allowMalformed: true), '%PDF-');
       expect(singlePdf.length, greaterThan(10000));
 
       // 2. Full-week PDF (7 hari) + mode tanda tangan none
@@ -599,11 +765,18 @@ void main() {
     }
   });
 
-  test('ExportSizeConfig Canva presets & downscaling memperkecil ukuran foto ekspor', () {
-    expect(ExportSizeConfig.small.maxWidth, lessThan(ExportSizeConfig.medium.maxWidth));
-    expect(ExportSizeConfig.medium.maxWidth, lessThan(ExportSizeConfig.hd.maxWidth));
-    expect(ExportSizeConfig.hd.maxWidth, 1920);
-    expect(ExportSizeConfig.small.estimateBytes(10, isPdf: true), lessThan(ExportSizeConfig.hd.estimateBytes(10, isPdf: true)));
+  test(
+      'ExportSizeConfig Canva presets & downscaling memperkecil ukuran foto ekspor',
+      () {
+    expect(ExportSizeConfig.small.maxWidth,
+        lessThan(ExportSizeConfig.medium.maxWidth));
+    expect(ExportSizeConfig.medium.maxWidth,
+        lessThan(ExportSizeConfig.hd.maxWidth));
+    expect(ExportSizeConfig.hd.maxWidth, 2560);
+    expect(Store.resolveExportResolution(ExportSizeConfig.hd), (2560, 95));
+    expect(ExportSizeConfig.hd.maxFileMb, isNull);
+    expect(ExportSizeConfig.small.estimateBytes(10, isPdf: true),
+        lessThan(ExportSizeConfig.hd.estimateBytes(10, isPdf: true)));
 
     final src = img.Image(width: 1920, height: 1000);
     img.fill(src, color: img.ColorRgb8(60, 120, 200));
@@ -619,11 +792,17 @@ void main() {
     expect(smallOut.length, lessThan(raw.length));
   });
 
-  test('RehabProject, RehabPdfFiller & RehabXlsxFiller menghasilkan PDF dan XLSX valid', () async {
+  test(
+      'RehabProject, RehabPdfFiller & RehabXlsxFiller menghasilkan PDF dan XLSX valid',
+      () async {
     final rehab = RehabProject();
-    rehab.days[0].activities = ['Pemasangan keramik lantai 1', 'Pengecatan dinding luar'];
+    rehab.days[0].activities = [
+      'Pemasangan keramik lantai 1',
+      'Pengecatan dinding luar'
+    ];
     rehab.days[0].materials = [
-      RehabMaterialItem(jenis: 'Semen Gresik', diterima: '20', satuan: 'sak', ditolak: ''),
+      RehabMaterialItem(
+          jenis: 'Semen Gresik', diterima: '20', satuan: 'sak', ditolak: ''),
     ];
     rehab.days[6].isLibur = true;
 
@@ -635,7 +814,8 @@ void main() {
     try {
       final sampleImg = img.Image(width: 1200, height: 800);
       img.fill(sampleImg, color: img.ColorRgb8(40, 140, 80));
-      File('${tempDir.path}/rehab_H1_1.jpg').writeAsBytesSync(img.encodeJpg(sampleImg));
+      File('${tempDir.path}/rehab_H1_1.jpg')
+          .writeAsBytesSync(img.encodeJpg(sampleImg));
 
       final pdfBytes = await RehabPdfFiller.build(
         rehab.toJson(),
@@ -643,7 +823,8 @@ void main() {
         exportMaxWidth: 960,
         exportJpegQuality: 70,
       );
-      expect(utf8.decode(pdfBytes.sublist(0, 5), allowMalformed: true), '%PDF-');
+      expect(
+          utf8.decode(pdfBytes.sublist(0, 5), allowMalformed: true), '%PDF-');
       expect(pdfBytes.length, greaterThan(15000));
 
       final xlsxBytes = RehabXlsxFiller.build(
@@ -653,7 +834,8 @@ void main() {
         exportJpegQuality: 70,
       );
       final arc = ZipDecoder().decodeBytes(xlsxBytes);
-      final wbXml = utf8.decode(arc.findFile('xl/workbook.xml')!.content as List<int>);
+      final wbXml =
+          utf8.decode(arc.findFile('xl/workbook.xml')!.content as List<int>);
       expect(wbXml, contains('name="Rekapitulasi"'));
       expect(wbXml, contains('name="TimeSchedule"'));
       expect(wbXml, contains('name="KemajuanFisik"'));
@@ -664,7 +846,9 @@ void main() {
     }
   });
 
-  test('AppUser, CustomProgram, CloudSubmission JSON & GoogleSheetsService URL validator', () {
+  test(
+      'AppUser, CustomProgram, CloudSubmission JSON & GoogleSheetsService URL validator',
+      () {
     final user = AppUser(
       id: 'u1',
       username: 'andi',
@@ -688,7 +872,8 @@ void main() {
     expect(cpCopy.templateType, 'rehabilitasi');
 
     final svc = GoogleSheetsService();
-    expect(svc.isValidUrl('https://script.google.com/macros/s/abc123/exec'), isTrue);
+    expect(svc.isValidUrl('https://script.google.com/macros/s/abc123/exec'),
+        isTrue);
     expect(svc.isValidUrl('https://example.com/bad'), isFalse);
     expect(kGoogleAppsScriptTemplate, contains("Photos"));
     expect(kGoogleAppsScriptTemplate, contains("=IMAGE("));
@@ -696,10 +881,13 @@ void main() {
     expect(kGoogleAppsScriptTemplate, contains("avatarBase64"));
   });
 
-  test('AppUser avatarType/avatarBase64, encodeAvatarThumbnail, CustomFormatData & CustomReportFiller Excel/PDF', () async {
+  test(
+      'AppUser avatarType/avatarBase64, encodeAvatarThumbnail, CustomFormatData & CustomReportFiller Excel/PDF',
+      () async {
     final sampleAvatar = img.Image(width: 240, height: 180);
     img.fill(sampleAvatar, color: img.ColorRgb8(20, 90, 180));
-    final b64 = encodeAvatarThumbnail(Uint8List.fromList(img.encodeJpg(sampleAvatar)));
+    final b64 =
+        encodeAvatarThumbnail(Uint8List.fromList(img.encodeJpg(sampleAvatar)));
     expect(b64, isNotEmpty);
 
     final u = AppUser(
@@ -743,7 +931,8 @@ void main() {
     try {
       final slotImg = img.Image(width: 1000, height: 700);
       img.fill(slotImg, color: img.ColorRgb8(180, 90, 20));
-      File('${tempDir.path}/custom_cust_test_1_1.jpg').writeAsBytesSync(img.encodeJpg(slotImg));
+      File('${tempDir.path}/custom_cust_test_1_1.jpg')
+          .writeAsBytesSync(img.encodeJpg(slotImg));
 
       final xlsxBytes = CustomReportFiller.buildXlsx(
         cpCopy.toJson(),
@@ -753,7 +942,8 @@ void main() {
       );
       final arc = ZipDecoder().decodeBytes(xlsxBytes);
       expect(arc.findFile('xl/media/custom_cust_test_1_1.jpeg'), isNotNull);
-      final sheet1Xml = utf8.decode(arc.findFile('xl/worksheets/sheet1.xml')!.content as List<int>);
+      final sheet1Xml = utf8.decode(
+          arc.findFile('xl/worksheets/sheet1.xml')!.content as List<int>);
       expect(sheet1Xml, contains('Cor Beton'));
       expect(sheet1Xml, contains('Pasang Keramik'));
 
@@ -763,19 +953,23 @@ void main() {
         exportMaxWidth: 960,
         exportJpegQuality: 70,
       );
-      expect(utf8.decode(pdfBytes.sublist(0, 5), allowMalformed: true), '%PDF-');
+      expect(
+          utf8.decode(pdfBytes.sublist(0, 5), allowMalformed: true), '%PDF-');
       expect(pdfBytes.length, greaterThan(5000));
     } finally {
       tempDir.deleteSync(recursive: true);
     }
   });
 
-  test('GPS Map Camera overlay rendering & address formatting matches target style', () async {
+  test(
+      'GPS Map Camera overlay rendering & address formatting matches target style',
+      () async {
     final parsed = parseGpsAddress(
       'Jl. Bhayangkara No.46, Mergelo, Jagalan, Kec. Magersari, Kota Mojokerto, Jawa Timur 61313, Indonesia',
     );
     expect(parsed.headline, 'Kecamatan Magersari, Jawa Timur, Indonesia');
-    expect(parsed.fullAddress, contains('Kota Mojokerto, Jawa Timur 61313, Indonesia'));
+    expect(parsed.fullAddress,
+        contains('Kota Mojokerto, Jawa Timur 61313, Indonesia'));
 
     final sampleMap = img.Image(width: 256, height: 256);
     img.fill(sampleMap, color: img.ColorRgb8(70, 95, 65));
@@ -812,14 +1006,16 @@ void main() {
     );
     final stamped = prepareWatermarkedPhoto(rawJpg, 4 / 3, wm);
     final stampedImg = img.decodeImage(stamped)!;
-    expect(stampedImg.width, 1920);
-    expect(stampedImg.height, 1440);
+    expect(stampedImg.width, 1200);
+    expect(stampedImg.height, 900);
     final topPx = stampedImg.getPixel(500, 20);
     final cardPx = stampedImg.getPixel(800, stampedImg.height - 90);
     expect(cardPx.r, lessThan(topPx.r));
   });
 
-  test('Store Undo, Redo & Reset to default template works across Revitalisasi, Rehabilitasi & Custom', () async {
+  test(
+      'Store Undo, Redo & Reset to default template works across Revitalisasi, Rehabilitasi & Custom',
+      () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final tmpDir = Directory.systemTemp.createTempSync('store_undo_test');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
@@ -864,12 +1060,14 @@ void main() {
       name: 'Program Uji',
       templateType: 'custom',
     ));
-    s.customPrograms.first.customData = CustomFormatData(columns: ['Col A']).toJson();
+    s.customPrograms.first.customData =
+        CustomFormatData(columns: ['Col A']).toJson();
     s.updateCustomProgram(s.customPrograms.first, forceCheckpoint: true);
 
     // Undo kembali ke sebelum custom berubah -> undo rehab -> undo deleteRoom
     expect(s.undo(), isTrue);
-    expect((s.customPrograms.first.customData!['columns'] as List).length, greaterThan(1));
+    expect((s.customPrograms.first.customData!['columns'] as List).length,
+        greaterThan(1));
 
     expect(s.undo(), isTrue);
     expect(s.customPrograms, isEmpty);
@@ -930,7 +1128,9 @@ void main() {
     expect(s.hasPhoto(testSlot), isTrue);
   });
 
-  test('parseCustomExcelTemplateBytes auto-organizes columns & rows from uploaded .xlsx', () {
+  test(
+      'parseCustomExcelTemplateBytes auto-organizes columns & rows from uploaded .xlsx',
+      () {
     final tmpDir = Directory.systemTemp.createTempSync('custom_import_test');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
 
@@ -954,13 +1154,16 @@ void main() {
       fileName: 'Template_Posyandu.xlsx',
     );
 
-    expect(parsed.data.columns, ['Item Pekerjaan', 'Volume', 'Satuan', 'Keterangan']);
+    expect(parsed.data.columns,
+        ['Item Pekerjaan', 'Volume', 'Satuan', 'Keterangan']);
     expect(parsed.data.rows.length, greaterThanOrEqualTo(2));
     expect(parsed.data.rows[0], ['Pengecatan Dinding', '45', 'm2', 'Selesai']);
     expect(parsed.data.rows[1], ['Perbaikan Plafon', '12', 'm2', 'Proses']);
   });
 
-  test('Rehab Time Schedule Excel includes Kurva S weekly rows & Kemajuan PDF builds cleanly', () async {
+  test(
+      'Rehab Time Schedule Excel includes Kurva S weekly rows & Kemajuan PDF builds cleanly',
+      () async {
     final tmpDir = Directory.systemTemp.createTempSync('rehab_kurva_test');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
 
@@ -987,7 +1190,9 @@ void main() {
     expect(pdfBytes.length, greaterThan(5000));
   });
 
-  test('HD downscale uses anti-aliased interpolation & Excel/PDF strictly respect maxFileBytes cap', () async {
+  test(
+      'HD downscale uses anti-aliased interpolation & Excel/PDF strictly respect maxFileBytes cap',
+      () async {
     final tmpDir = Directory.systemTemp.createTempSync('hd_size_cap_test_');
     addTearDown(() => tmpDir.deleteSync(recursive: true));
 
@@ -1010,7 +1215,8 @@ void main() {
     expect(decodedScaled.height, 667);
 
     // Uji batas ukuran 1.2 MB pada Revitalisasi XLSX & PDF (8 foto Full HD mentah > 3.6 MB)
-    final cfg = jsonDecode(File('assets/config.json').readAsStringSync()) as Map<String, dynamic>;
+    final cfg = jsonDecode(File('assets/config.json').readAsStringSync())
+        as Map<String, dynamic>;
     final templateBytes = File('assets/template.xlsx').readAsBytesSync();
     final project = Project(
       school: 'SDN TEST HD',
@@ -1043,7 +1249,8 @@ void main() {
       maxFileBytes: capBytes,
     );
     expect(xlsxCapped.length, lessThanOrEqualTo(capBytes));
-    expect(ZipDecoder().decodeBytes(xlsxCapped).findFile('xl/workbook.xml'), isNotNull);
+    expect(ZipDecoder().decodeBytes(xlsxCapped).findFile('xl/workbook.xml'),
+        isNotNull);
 
     final pdfCapped = await PdfFiller.build(
       Uint8List.fromList(templateBytes),

@@ -142,13 +142,280 @@ class _RoomsScreenState extends State<RoomsScreen> {
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () {
-              store.deleteRoom(room.id);
               Navigator.pop(ctx);
+              store.deleteRoom(room.id);
               setState(() {});
             },
             child: const Text('Hapus'),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showSaveTemplateDialog() {
+    final nameCtrl = TextEditingController(text: 'Template ${store.rooms.length} Ruang');
+    final descCtrl = TextEditingController();
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.bookmark_add_rounded, color: Color(0xFF1E3A8A)),
+            SizedBox(width: 8),
+            Text('Simpan Template Ruang', style: TextStyle(fontSize: 16)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Simpan susunan ruangan saat ini agar bisa dipakai berulang kali di sekolah/proyek lain tanpa perlu mengatur ulang.',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: nameCtrl,
+              autofocus: true,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(
+                labelText: 'Nama Template',
+                hintText: 'Mis. SD 6 Kelas + Toilet Lengkap',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: descCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Keterangan (Opsional)',
+                hintText: 'Mis. Khusus revitalisasi sekolah dasar',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Menyimpan ${store.rooms.length} ruang (${store.rooms.fold<int>(0, (s, r) => s + r.views.length)} tampak)',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.blueAccent),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final n = nameCtrl.text.trim();
+              if (n.isNotEmpty) {
+                store.saveCurrentRoomsAsTemplate(n, description: descCtrl.text.trim());
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Template "$n" berhasil disimpan dan siap digunakan!'),
+                    backgroundColor: Colors.green,
+                  ),
+                );
+              }
+            },
+            child: const Text('Simpan Template'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showTemplatesSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final templates = store.getRevitalisasiTemplates();
+          return DraggableScrollableSheet(
+            initialChildSize: 0.75,
+            minChildSize: 0.5,
+            maxChildSize: 0.95,
+            expand: false,
+            builder: (ctx, scrollCtrl) => Column(
+              children: [
+                Container(
+                  margin: const EdgeInsets.symmetric(vertical: 8),
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade400,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.bookmarks_rounded, color: Color(0xFF1E3A8A)),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Pilih Template Ruangan',
+                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListView.builder(
+                    controller: scrollCtrl,
+                    padding: const EdgeInsets.all(12),
+                    itemCount: templates.length,
+                    itemBuilder: (ctx, i) {
+                      final t = templates[i];
+                      final roomCount = t.revitRooms?.length ?? 0;
+                      final viewCount = t.revitRooms?.fold<int>(0, (s, r) => s + r.views.length) ?? 0;
+                      return Card(
+                        elevation: 0,
+                        margin: const EdgeInsets.only(bottom: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(
+                            color: t.isPreset ? Colors.blue.shade200 : Colors.green.shade200,
+                            width: 1.2,
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: t.isPreset ? Colors.blue.shade50 : Colors.green.shade50,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      t.isPreset ? 'PRESET RESMI' : 'TEMPLATE SAYA',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color: t.isPreset ? Colors.blue.shade900 : Colors.green.shade900,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      t.name,
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                    ),
+                                  ),
+                                  if (!t.isPreset)
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                                      tooltip: 'Hapus Template',
+                                      onPressed: () {
+                                        store.deleteUserRoomTemplate(t.id);
+                                        setSheetState(() {});
+                                      },
+                                    ),
+                                ],
+                              ),
+                              if (t.description.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  t.description,
+                                  style: const TextStyle(fontSize: 12, color: Colors.black54),
+                                ),
+                              ],
+                              const SizedBox(height: 6),
+                              Text(
+                                '$roomCount Ruang • $viewCount Slot Foto',
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.black87),
+                              ),
+                              const SizedBox(height: 6),
+                              if (t.revitRooms != null)
+                                Wrap(
+                                  spacing: 4,
+                                  runSpacing: 4,
+                                  children: [
+                                    for (final r in t.revitRooms!.take(6))
+                                      Chip(
+                                        label: Text(r.name, style: const TextStyle(fontSize: 10)),
+                                        padding: EdgeInsets.zero,
+                                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                    if (t.revitRooms!.length > 6)
+                                      Chip(
+                                        label: Text('+${t.revitRooms!.length - 6} lainnya', style: const TextStyle(fontSize: 10)),
+                                        padding: EdgeInsets.zero,
+                                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                  ],
+                                ),
+                              const SizedBox(height: 10),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  TextButton.icon(
+                                    icon: const Icon(Icons.add, size: 16),
+                                    label: const Text('Tambahkan', style: TextStyle(fontSize: 12)),
+                                    onPressed: () {
+                                      Navigator.pop(ctx);
+                                      store.applyRoomTemplate(t, append: true);
+                                      setState(() {});
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text('Ruangan dari template "${t.name}" berhasil ditambahkan!'),
+                                          backgroundColor: Colors.green,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(width: 8),
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: const Color(0xFF1E3A8A),
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                    ),
+                                    icon: const Icon(Icons.sync_alt, size: 16),
+                                    label: const Text('Gunakan Template', style: TextStyle(fontSize: 12)),
+                                    onPressed: () {
+                                      Navigator.pop(ctx);
+                                      store.applyRoomTemplate(t, append: false);
+                                      setState(() {});
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text('Template "${t.name}" diterapkan sebagai susunan ruang!'),
+                                          backgroundColor: Colors.green,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -316,6 +583,37 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     child: Text(
                       'Total $totalViews slot foto dari ${rooms.length} ruang. Nama ruang dan tampak otomatis tersinkronisasi ke laporan Excel dan watermark foto GPS.',
                       style: const TextStyle(fontSize: 12, color: Colors.black87),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              color: Colors.grey.shade50,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF1E3A8A),
+                        side: const BorderSide(color: Color(0xFF93C5FD)),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                      ),
+                      icon: const Icon(Icons.bookmarks_outlined, size: 18),
+                      label: const Text('Pilih Template Ruangan', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      onPressed: _showTemplatesSheet,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                      ),
+                      icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                      label: const Text('Simpan Template', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      onPressed: _showSaveTemplateDialog,
                     ),
                   ),
                 ],

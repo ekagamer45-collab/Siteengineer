@@ -55,7 +55,7 @@
    * Bangun file PDF 1.4 biner asli dari daftar kanvas halaman A4 (tanpa CDN, 100% offline di iPhone Safari).
    * Setiap halaman disematkan sebagai /XObject /Subtype /Image /Filter /DCTDecode (JPEG).
    */
-  function buildPdfBlobFromCanvases(canvases) {
+  function buildPdfBlobFromCanvases(canvases, { quality = 0.86 } = {}) {
     const pages = (canvases && canvases.length) ? canvases : [];
     const chunks = [];
     let byteOffset = 0;
@@ -90,7 +90,7 @@
       const imgId = pageId + 1;
       const contentId = pageId + 2;
 
-      const dataUrl = c.toDataURL('image/jpeg', 0.86);
+      const dataUrl = c.toDataURL('image/jpeg', quality);
       const jpegBytes = base64ToUint8Array((dataUrl.split(',')[1]) || '');
       const contentStr = 'q\n595.28 0 0 841.89 0 0 cm\n/Im0 Do\nQ\n';
 
@@ -532,8 +532,10 @@
     return new Blob(['\ufeff', xls], { type: 'application/vnd.ms-excel;charset=utf-8' });
   }
 
-  function downloadExcelHtml(filename, title, tableHtml, modalRoot = null) {
-    const blob = buildExcelBlob(title, tableHtml);
+  function downloadExcelHtml(filename, title, tableHtml, modalRoot = null, { rawHtml = null } = {}) {
+    const blob = rawHtml != null
+      ? new Blob(['\ufeff', rawHtml], { type: 'application/vnd.ms-excel;charset=utf-8' })
+      : buildExcelBlob(title, tableHtml);
     if (modalRoot) {
       showDownloadReadyModal(modalRoot, {
         blob,
@@ -549,134 +551,1053 @@
   }
 
   function photoSrcOf(client, scope, slotId) {
-    const entry = client.workspace.photos[global.SiteApi.photoManifestKey(scope, `${slotId}.jpg`)];
+    const entry = client && client.workspace && client.workspace.photos
+      ? (client.workspace.photos[global.SiteApi.photoManifestKey(scope, `${slotId}.jpg`)]
+        || client.workspace.photos[global.SiteApi.photoManifestKey(scope, `${slotId}.png`)])
+      : null;
     if (!entry || entry.deleted) return '';
     if (entry.hdDataUrl) return entry.hdDataUrl;
     if (entry.thumbBase64) return `data:image/jpeg;base64,${entry.thumbBase64}`;
     return '';
   }
 
-  function buildRevitDayHtml(client, rev, dayIdx, slots, { includePhotos = true } = {}) {
-    const { HARI_NAMA, CUACA_NAMA, mondayOf, addDays, formatDisplayDateId } = global.SiteApi;
-    const day = rev.days[dayIdx] || {};
-    const dt = addDays(mondayOf(rev.mulai), dayIdx);
-    const ttdK = rev.sigKetuaMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_ketua') : '';
-    const ttdP = rev.sigPengawasMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_pengawas') : '';
-    const cuacaStr = (day.weatherPeriods || []).map((w) => `${w.start || '07:00'}–${w.end || '16:00'}: ${CUACA_NAMA[w.condition] || '-'}`).join('; ') || '-';
-    const workersRows = (day.workers || []).map((w, i) => `<tr><td>${i + 1}</td><td>${esc(w.name)}</td><td>${esc(w.count)} orang</td></tr>`).join('');
-    const actsRows = (day.acts || []).length
-      ? (day.acts || []).map((a, i) => `<tr><td>${i + 1}</td><td>${esc(a.text)}</td><td>${esc(`${a.volume || ''} ${a.unit || ''}`.trim())}</td><td>${esc(a.note || '')}</td></tr>`).join('')
-      : '<tr><td colspan="4">Belum ada kegiatan dicatat</td></tr>';
-    const filledPhotos = includePhotos ? slots.map((s) => ({ ...s, src: photoSrcOf(client, 'revit', s.id) })).filter((s) => s.src) : [];
+  /* ====== Struktur Resmi Laporan Harian Revitalisasi (selaras lib/pdf_filler.dart) ====== */
+  const REVIT_PT_W = 595.28;
+  const REVIT_PT_H = 841.89;
+  const REVIT_MARGIN = 20.0;
+  const REVIT_USABLE_W = REVIT_PT_W - REVIT_MARGIN * 2;
+  const REVIT_SLOT_GAP = 10.0;
+  const REVIT_SLOT_W = (REVIT_USABLE_W - REVIT_SLOT_GAP) / 2;
+  const REVIT_DEFAULT_ASPECT = 1.9246;
+  const REVIT_MAX_WORKERS = 10;
+  const REVIT_MAX_TOOLS = 10;
+  const REVIT_MAX_MATERIALS = 14;
+  const REVIT_MAX_ACTS = 10;
+  const REVIT_MAX_WEATHER = 10;
+  const REVIT_PHOTOS_PER_PAGE = 8;
+  const REVIT_FONT = '"Times New Roman", Times, Georgia, serif';
+  const REVIT_TITLE = 'DOKUMENTASI PEKERJAAN HARIAN';
+  const REVIT_SUBTITLE = 'PROGRAM REVITALISASI SATUAN PENDIDIKAN SEKOLAH DASAR TAHUN 2026';
+  const REVIT_BULAN_NAMA = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+  ];
+  const REVIT_SATUAN = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan'];
+  const REVIT_CHECK_SVG =
+    '<svg viewBox="0 0 12 12" width="11" height="11" xmlns="http://www.w3.org/2000/svg" style="display:inline-block;vertical-align:middle">' +
+    '<path d="M2.2 6.4 L4.8 9.0 L9.8 3.0" stroke="#000000" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '</svg>';
 
-    return `
-      <h1>LAPORAN HARIAN REVITALISASI — ${esc(HARI_NAMA[dayIdx])} (H${dayIdx + 1})</h1>
-      <table class="meta">
-        <tr><td><strong>Sekolah</strong></td><td>: ${esc(rev.school)} (NPSN: ${esc(rev.npsn)})</td><td><strong>Hari / Tgl</strong></td><td>: ${esc(formatDisplayDateId(dt))}</td></tr>
-        <tr><td><strong>Wilayah</strong></td><td>: ${esc(rev.kab)}, ${esc(rev.prov)}</td><td><strong>Minggu / Bulan</strong></td><td>: Minggu ${esc(rev.minggu)} / Bulan ${esc(rev.bulan)}</td></tr>
-        <tr><td><strong>Cuaca</strong></td><td colspan="3">: ${esc(cuacaStr)}</td></tr>
-      </table>
-      <h2>1. Tenaga Kerja, Alat &amp; Bahan</h2>
-      <table class="grid"><thead><tr><th>No</th><th>Jenis Tenaga</th><th>Jumlah</th></tr></thead><tbody>${workersRows}</tbody></table>
-      <table class="grid"><tr><th>Alat Digunakan</th><td>${esc((day.tools || []).join(', ') || '-')}</td></tr><tr><th>Bahan Digunakan</th><td>${esc((day.materials || []).join(', ') || '-')}</td></tr></table>
-      <h2>2. Uraian Kegiatan Harian</h2>
-      <table class="grid"><thead><tr><th>No</th><th>Uraian Pekerjaan</th><th>Volume</th><th>Keterangan</th></tr></thead><tbody>${actsRows}</tbody></table>
-      ${filledPhotos.length ? `<h2>3. Dokumentasi Foto Lapangan (${filledPhotos.length} Foto)</h2><div class="photo-grid">${filledPhotos.map((p) => `<div class="pbox"><img src="${p.src}" /><div class="pcap">${esc(p.label)}</div></div>`).join('')}</div>` : ''}
-      <div class="sig-row">
-        <div class="sig-col"><div>Mengetahui, <strong>Ketua P2SP</strong></div><div class="sig-box">${ttdK ? `<img src="${ttdK}" />` : ''}</div><div><strong>${esc(rev.ketua || '( ...................... )')}</strong></div></div>
-        <div class="sig-col"><div>Diperiksa, <strong>Pengawas Lapangan</strong></div><div class="sig-box">${ttdP ? `<img src="${ttdP}" />` : ''}</div><div><strong>${esc(rev.pengawas || '( ...................... )')}</strong></div></div>
+  function revitSafeText(input) {
+    return String(input ?? '')
+      .replace(/–/g, '-')
+      .replace(/—/g, '-')
+      .replace(/…/g, '...')
+      .replace(/•/g, '-')
+      .replace(/°/g, ' ')
+      .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '');
+  }
+
+  function revitTerbilang(n) {
+    const v = Math.trunc(Number(n));
+    if (!Number.isFinite(v) || v < 0) return String(n ?? '');
+    if (v < 10) return v === 0 ? 'Nol' : REVIT_SATUAN[v];
+    if (v === 10) return 'Sepuluh';
+    if (v === 11) return 'Sebelas';
+    if (v < 20) return `${REVIT_SATUAN[v - 10]} Belas`;
+    if (v < 100) {
+      const p = Math.floor(v / 10);
+      const s = v % 10;
+      return `${REVIT_SATUAN[p]} Puluh${s === 0 ? '' : ` ${REVIT_SATUAN[s]}`}`;
+    }
+    return String(v);
+  }
+
+  function revitAngkaTerbilang(n) {
+    const num = Number(n);
+    const v = Number.isFinite(num) && num > 0 ? Math.trunc(num) : 1;
+    return `${v} (${revitTerbilang(v)})`;
+  }
+
+  function revitFmtDateLong(d) {
+    const dt = d instanceof Date ? d : new Date(d || Date.now());
+    return `${dt.getDate()} ${REVIT_BULAN_NAMA[dt.getMonth()]} ${dt.getFullYear()}`;
+  }
+
+  function revitFormatKendala(i, note) {
+    const t = String(note ?? '').trim();
+    if (!t) return '';
+    if (/^\d+[\.\)]/.test(t)) return t;
+    return `${i + 1}. ${t}`;
+  }
+
+  function revitGetWeatherPeriods(day) {
+    const parseCond = (v) => {
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+      if (v === null || v === undefined || v === '') return -1;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : -1;
+    };
+    if (day && Array.isArray(day.weatherPeriods) && day.weatherPeriods.length) {
+      return day.weatherPeriods.slice(0, REVIT_MAX_WEATHER).map((p) => ({
+        start: String((p && p.start) || '07:00'),
+        end: String((p && p.end) || '16:00'),
+        condition: parseCond(p && p.condition),
+      }));
+    }
+    if (day && (typeof day.weatherCondition === 'number' || day.weatherStart || day.weatherEnd)) {
+      return [{
+        start: String(day.weatherStart || '07:00'),
+        end: String(day.weatherEnd || '16:00'),
+        condition: parseCond(day.weatherCondition),
+      }];
+    }
+    return [];
+  }
+
+  function revitExportFilename(rev, dayIndex) {
+    const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
+    const minggu = Math.max(1, Math.trunc(Number((rev && rev.minggu) || 1)));
+    if (dayIndex != null) {
+      const dt = addDays(mondayOf((rev && rev.mulai) || new Date()), dayIndex);
+      const hariUpper = String(HARI_NAMA[dayIndex] || `H${dayIndex + 1}`).toUpperCase();
+      const dd = String(dt.getDate()).padStart(2, '0');
+      const mm = String(dt.getMonth() + 1).padStart(2, '0');
+      const yyyy = dt.getFullYear();
+      return safeFilename(`REVITALISASI_MINGGU_${minggu}_H${dayIndex + 1}_${hariUpper}_${dd}_${mm}_${yyyy}`);
+    }
+    return safeFilename(`REVITALISASI_MINGGU_${minggu}_LENGKAP`);
+  }
+
+  function resolveRevitSlotsFromData(rev, revitConfig, dayIndex) {
+    const sheets = (revitConfig && Array.isArray(revitConfig.sheets)) ? revitConfig.sheets : [];
+    const sheet = sheets[dayIndex] || null;
+    const baseSlots = sheet && Array.isArray(sheet.slots) ? sheet.slots : [];
+    const prefix = (sheet && sheet.name) ? sheet.name : `H${dayIndex + 1}`;
+    const rawRooms = (rev && Array.isArray(rev.rooms)) ? rev.rooms : [];
+
+    const roomItems = [];
+    for (const r of rawRooms) {
+      if (!r || typeof r !== 'object') continue;
+      const name = String(r.name || '');
+      const views = Array.isArray(r.views) ? r.views : [];
+      for (const v of views) {
+        roomItems.push(`${name} ${v}`.trim());
+      }
+    }
+    if (!roomItems.length) {
+      return baseSlots.map((s) => ({
+        id: s.id,
+        label: s.label || s.id,
+        aspect: Number(s.aspect || REVIT_DEFAULT_ASPECT),
+      }));
+    }
+    const res = [];
+    for (let k = 0; k < roomItems.length; k++) {
+      if (k < baseSlots.length) {
+        res.push({
+          id: baseSlots[k].id,
+          label: roomItems[k],
+          aspect: Number(baseSlots[k].aspect || REVIT_DEFAULT_ASPECT),
+        });
+      } else {
+        const num = String(k + 1).padStart(2, '0');
+        res.push({
+          id: `${prefix}_${num}`,
+          label: roomItems[k],
+          aspect: REVIT_DEFAULT_ASPECT,
+        });
+      }
+    }
+    return res;
+  }
+
+  function revitSetFont(ctx, sizePt, bold = false) {
+    ctx.font = `${bold ? '700' : '400'} ${sizePt}px ${REVIT_FONT}`;
+  }
+
+  function wrapRevitLines(ctx, text, maxW) {
+    const raw = String(text ?? '');
+    if (!raw) return [''];
+    const limit = Math.max(8, maxW);
+    const paragraphs = raw.split(/\r?\n/);
+    const lines = [];
+    for (const para of paragraphs) {
+      if (!para.trim()) {
+        lines.push('');
+        continue;
+      }
+      const words = para.trim().split(/\s+/);
+      let cur = '';
+      for (const word of words) {
+        const candidate = cur ? `${cur} ${word}` : word;
+        if (ctx.measureText(candidate).width <= limit) {
+          cur = candidate;
+        } else {
+          if (cur) lines.push(cur);
+          if (ctx.measureText(word).width <= limit) {
+            cur = word;
+          } else {
+            let chunk = '';
+            for (const ch of word) {
+              if (chunk && ctx.measureText(chunk + ch).width > limit) {
+                lines.push(chunk);
+                chunk = ch;
+              } else {
+                chunk += ch;
+              }
+            }
+            cur = chunk;
+          }
+        }
+      }
+      if (cur || !lines.length) lines.push(cur);
+    }
+    return lines.length ? lines : [''];
+  }
+
+  function resolveColWidths(totalW, specs) {
+    let fixedSum = 0;
+    let flexSum = 0;
+    for (const sp of specs) {
+      if (sp.fixed != null) fixedSum += sp.fixed;
+      else flexSum += (sp.flex != null ? sp.flex : 1);
+    }
+    const rem = Math.max(0, totalW - fixedSum);
+    return specs.map((sp) => (sp.fixed != null ? sp.fixed : (flexSum > 0 ? (rem * (sp.flex != null ? sp.flex : 1)) / flexSum : 0)));
+  }
+
+  function drawClippedSingleLine(ctx, text, x, cy, maxW, align = 'left') {
+    const s = revitSafeText(text).replace(/\r?\n/g, ' ');
+    if (!s) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, cy - 12, Math.max(0, maxW), 24);
+    ctx.clip();
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    const tx = align === 'center' ? x + maxW / 2 : (align === 'right' ? x + maxW : x);
+    ctx.fillText(s, tx, cy);
+    ctx.restore();
+  }
+
+  function drawRevitCheckmark(ctx, cx, cy, size = 9) {
+    const s = size / 12;
+    const ox = cx - size / 2;
+    const oy = cy - size / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(ox + 2.2 * s, oy + 6.4 * s);
+    ctx.lineTo(ox + 4.8 * s, oy + 9.0 * s);
+    ctx.lineTo(ox + 9.8 * s, oy + 3.0 * s);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.6 * s;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function createRevitPageCanvas() {
+    const c = document.createElement('canvas');
+    c.width = A4_W;
+    c.height = A4_H;
+    const ctx = c.getContext('2d');
+    ctx.scale(A4_W / REVIT_PT_W, A4_H / REVIT_PT_H);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, REVIT_PT_W, REVIT_PT_H);
+    return { canvas: c, ctx };
+  }
+
+  function drawRevitHeader(ctx, rev, dayName, dt) {
+    let y = REVIT_MARGIN;
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    revitSetFont(ctx, 13, true);
+    ctx.fillText(REVIT_TITLE, REVIT_PT_W / 2, y);
+    y += 13 * 1.15 + 2;
+
+    revitSetFont(ctx, 8.5, true);
+    ctx.fillText(REVIT_SUBTITLE, REVIT_PT_W / 2, y);
+    y += 8.5 * 1.15 + 6;
+
+    const padX = 8;
+    const padY = 4;
+    const rowPadV = 2.2;
+    const fontSize = 7.5;
+    const rowH = fontSize * 1.15 + rowPadV * 2;
+    const boxH = padY * 2 + rowH * 4;
+
+    ctx.fillStyle = '#F7F9FC';
+    ctx.fillRect(REVIT_MARGIN, y, REVIT_USABLE_W, boxH);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(REVIT_MARGIN, y, REVIT_USABLE_W, boxH);
+
+    const colW = resolveColWidths(REVIT_USABLE_W - padX * 2, [
+      { fixed: 85 }, { fixed: 10 }, { flex: 3 },
+      { fixed: 16 },
+      { fixed: 70 }, { fixed: 10 }, { flex: 2 },
+    ]);
+    const metaRows = [
+      ['Nama Sekolah', revitSafeText((rev && rev.school) || ''), 'Hari', dayName],
+      ['NPSN', revitSafeText((rev && rev.npsn) || ''), 'Tanggal', revitFmtDateLong(dt)],
+      ['Kabupaten / Kota', revitSafeText((rev && rev.kab) || ''), 'Minggu Ke-', revitAngkaTerbilang(rev && rev.minggu)],
+      ['Provinsi', revitSafeText((rev && rev.prov) || ''), 'Bulan', revitAngkaTerbilang(rev && rev.bulan)],
+    ];
+
+    ctx.fillStyle = '#000000';
+    for (let ri = 0; ri < metaRows.length; ri++) {
+      const mr = metaRows[ri];
+      const cy = y + padY + ri * rowH + rowH / 2;
+      let cx = REVIT_MARGIN + padX;
+      revitSetFont(ctx, fontSize, true);
+      drawClippedSingleLine(ctx, mr[0], cx, cy, colW[0], 'left');
+      cx += colW[0];
+      drawClippedSingleLine(ctx, ':', cx, cy, colW[1], 'left');
+      cx += colW[1];
+      revitSetFont(ctx, fontSize, false);
+      drawClippedSingleLine(ctx, mr[1], cx, cy, colW[2], 'left');
+      cx += colW[2] + colW[3];
+      revitSetFont(ctx, fontSize, true);
+      drawClippedSingleLine(ctx, mr[2], cx, cy, colW[4], 'left');
+      cx += colW[4];
+      drawClippedSingleLine(ctx, ':', cx, cy, colW[5], 'left');
+      cx += colW[5];
+      revitSetFont(ctx, fontSize, false);
+      drawClippedSingleLine(ctx, mr[3], cx, cy, colW[6], 'left');
+    }
+    return y + boxH;
+  }
+
+  function drawRevitTable(ctx, x, startY, width, colSpecs, rows, { borderWidth = 0.6 } = {}) {
+    const colW = resolveColWidths(width, colSpecs);
+    let y = startY;
+    for (const row of rows) {
+      const prepared = row.cells.map((cell, ci) => {
+        const fs = cell.fontSize != null ? cell.fontSize : 7.0;
+        const bold = Boolean(cell.bold);
+        const padX = cell.padX != null ? cell.padX : (row.padX != null ? row.padX : 3);
+        const padY = cell.padY != null ? cell.padY : (row.padY != null ? row.padY : (cell.check !== undefined ? 2.0 : 3.5));
+        const lineH = fs * 1.16;
+        if (cell.check !== undefined) {
+          return { ...cell, fs, bold, padX, padY, lineH, lines: [''], neededH: padY * 2 + 9 };
+        }
+        revitSetFont(ctx, fs, bold);
+        const clean = revitSafeText(cell.text || '');
+        const lines = clean ? wrapRevitLines(ctx, clean, colW[ci] - padX * 2) : [''];
+        return { ...cell, fs, bold, padX, padY, lineH, lines, neededH: padY * 2 + lines.length * lineH };
+      });
+
+      const rowH = Math.max(row.minHeight || 0, ...prepared.map((c) => c.neededH));
+      let cx = x;
+      for (let ci = 0; ci < prepared.length; ci++) {
+        const c = prepared[ci];
+        const cw = colW[ci];
+        if (row.bg) {
+          ctx.fillStyle = row.bg;
+          ctx.fillRect(cx, y, cw, rowH);
+        }
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = borderWidth;
+        ctx.strokeRect(cx, y, cw, rowH);
+
+        if (c.check !== undefined) {
+          if (c.check) drawRevitCheckmark(ctx, cx + cw / 2, y + rowH / 2, 9);
+        } else if (c.lines.some((ln) => ln.length > 0)) {
+          revitSetFont(ctx, c.fs, c.bold);
+          ctx.fillStyle = '#000000';
+          const align = c.align || 'left';
+          ctx.textAlign = align;
+          ctx.textBaseline = 'middle';
+          const totalTextH = c.lines.length * c.lineH;
+          let ty = y + (rowH - totalTextH) / 2 + c.lineH / 2;
+          const tx = align === 'center' ? cx + cw / 2 : (align === 'right' ? cx + cw - c.padX : cx + c.padX);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(cx + 0.5, y + 0.5, Math.max(0, cw - 1), Math.max(0, rowH - 1));
+          ctx.clip();
+          for (const ln of c.lines) {
+            if (ln) ctx.fillText(ln, tx, ty);
+            ty += c.lineH;
+          }
+          ctx.restore();
+        }
+        cx += cw;
+      }
+      y += rowH;
+    }
+    return y;
+  }
+
+  function drawRevitSignatures(ctx, startY, rev, ketuaImg, pengawasImg) {
+    const halfW = REVIT_USABLE_W / 2;
+    const cols = [
+      { cx: REVIT_MARGIN + halfW * 0.5, top: 'Mengetahui / Menyetujui,', role: 'Ketua P2SP', name: revitSafeText((rev && rev.ketua) || ''), img: ketuaImg },
+      { cx: REVIT_MARGIN + halfW * 1.5, top: 'Dibuat / Diperiksa Oleh,', role: 'Pengawas Lapangan', name: revitSafeText((rev && rev.pengawas) || ''), img: pengawasImg },
+    ];
+    for (const c of cols) {
+      let y = startY;
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      revitSetFont(ctx, 7.5, false);
+      ctx.fillText(c.top, c.cx, y);
+      y += 7.5 * 1.15 + 2;
+
+      revitSetFont(ctx, 8.5, true);
+      ctx.fillText(c.role, c.cx, y);
+      y += 8.5 * 1.15 + 4;
+
+      if (c.img) {
+        const maxW = 140;
+        const maxH = 48;
+        const ratio = Math.min(maxW / c.img.naturalWidth, maxH / c.img.naturalHeight);
+        const dw = c.img.naturalWidth * ratio;
+        const dh = c.img.naturalHeight * ratio;
+        ctx.drawImage(c.img, c.cx - dw / 2, y + (maxH - dh) / 2, dw, dh);
+      }
+      y += 48 + 4;
+
+      if (c.name) {
+        revitSetFont(ctx, 8.5, true);
+        ctx.fillText(c.name, c.cx, y);
+        const tw = ctx.measureText(c.name).width;
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 0.65;
+        ctx.beginPath();
+        ctx.moveTo(c.cx - tw / 2, y + 8.5 * 1.06);
+        ctx.lineTo(c.cx + tw / 2, y + 8.5 * 1.06);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawRevitPhotoCard(ctx, x, y, slot, img) {
+    const aspect = (slot && Number(slot.aspect) > 0) ? Number(slot.aspect) : REVIT_DEFAULT_ASPECT;
+    const photoH = REVIT_SLOT_W / aspect;
+    const barFs = 7.2;
+    const barH = barFs * 1.18 + 6; // vertical padding 3pt top + 3pt bottom
+
+    ctx.fillStyle = '#E8EEF5';
+    ctx.fillRect(x, y, REVIT_SLOT_W, barH);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 0.6;
+    ctx.strokeRect(x, y, REVIT_SLOT_W, barH);
+
+    ctx.fillStyle = '#000000';
+    revitSetFont(ctx, barFs, true);
+    drawClippedSingleLine(ctx, revitSafeText((slot && slot.label) || ''), x + 5, y + barH / 2, REVIT_SLOT_W - 10, 'left');
+
+    const py = y + barH;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(x, py, REVIT_SLOT_W, photoH);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(x, py);
+    ctx.lineTo(x, py + photoH);
+    ctx.lineTo(x + REVIT_SLOT_W, py + photoH);
+    ctx.lineTo(x + REVIT_SLOT_W, py);
+    ctx.stroke();
+
+    const inset = 1.5;
+    if (img) {
+      ctx.drawImage(img, x + inset, py + inset, REVIT_SLOT_W - inset * 2, photoH - inset * 2);
+    } else {
+      ctx.fillStyle = '#9E9E9E';
+      revitSetFont(ctx, 8, false);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('(Belum ada foto)', x + REVIT_SLOT_W / 2, py + photoH / 2);
+    }
+    return barH + photoH;
+  }
+
+  function buildRevitPrintHtml(rev, indices, getSlots, resolvePhoto, ttdK, ttdP) {
+    const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
+    const mulai = mondayOf((rev && rev.mulai) || new Date());
+    const headerBg = '#DCE6F2';
+
+    const renderHeader = (dayName, dt) => `
+      <div class="revit-hdr">
+        <div class="revit-title">${REVIT_TITLE}</div>
+        <div class="revit-subtitle">${REVIT_SUBTITLE}</div>
+        <div class="revit-meta-box">
+          <table class="revit-meta-tbl">
+            <colgroup>
+              <col style="width:85pt" /><col style="width:10pt" /><col />
+              <col style="width:16pt" />
+              <col style="width:70pt" /><col style="width:10pt" /><col style="width:26%" />
+            </colgroup>
+            <tr>
+              <td class="rl">Nama Sekolah</td><td class="rl">:</td><td class="rv">${esc(revitSafeText((rev && rev.school) || ''))}</td><td></td>
+              <td class="rl">Hari</td><td class="rl">:</td><td class="rv">${esc(dayName)}</td>
+            </tr>
+            <tr>
+              <td class="rl">NPSN</td><td class="rl">:</td><td class="rv">${esc(revitSafeText((rev && rev.npsn) || ''))}</td><td></td>
+              <td class="rl">Tanggal</td><td class="rl">:</td><td class="rv">${esc(revitFmtDateLong(dt))}</td>
+            </tr>
+            <tr>
+              <td class="rl">Kabupaten / Kota</td><td class="rl">:</td><td class="rv">${esc(revitSafeText((rev && rev.kab) || ''))}</td><td></td>
+              <td class="rl">Minggu Ke-</td><td class="rl">:</td><td class="rv">${esc(revitAngkaTerbilang(rev && rev.minggu))}</td>
+            </tr>
+            <tr>
+              <td class="rl">Provinsi</td><td class="rl">:</td><td class="rv">${esc(revitSafeText((rev && rev.prov) || ''))}</td><td></td>
+              <td class="rl">Bulan</td><td class="rl">:</td><td class="rv">${esc(revitAngkaTerbilang(rev && rev.bulan))}</td>
+            </tr>
+          </table>
+        </div>
       </div>`;
+
+    const pages = [];
+    for (const i of indices) {
+      const day = (rev && rev.days && rev.days[i]) || {};
+      const dt = addDays(mulai, i);
+      const dayName = HARI_NAMA[i] || `H${i + 1}`;
+      const dateStr = revitFmtDateLong(dt);
+      const workers = Array.isArray(day.workers) ? day.workers : [];
+      const tools = Array.isArray(day.tools) ? day.tools : [];
+      const materials = Array.isArray(day.materials) ? day.materials : [];
+      const acts = Array.isArray(day.acts) ? day.acts : [];
+      const periods = revitGetWeatherPeriods(day);
+      const weatherCount = Math.max(1, Math.min(REVIT_MAX_WEATHER, periods.length));
+      const isCompact = weatherCount > 5;
+      const weatherRowH = isCompact ? 11.6 : 14.0;
+      const matRightRowH = isCompact ? 13.0 : 16.5;
+      const headerH = 18.0;
+      const col123RowH = ((headerH + 4 * matRightRowH + headerH + weatherCount * weatherRowH) - headerH) / 10.0;
+
+      const workerRows = Array.from({ length: REVIT_MAX_WORKERS }, (_, ri) => {
+        const w = workers[ri];
+        const cnt = w && Number(w.count) > 0 ? String(Number(w.count)) : '';
+        return `<tr style="height:${col123RowH.toFixed(1)}pt"><td class="rc">${ri + 1}</td><td>${esc(revitSafeText(w ? w.name : ''))}</td><td class="rc">${esc(cnt)}</td></tr>`;
+      }).join('');
+
+      const toolRows = Array.from({ length: REVIT_MAX_TOOLS }, (_, ri) => {
+        const t = tools[ri] || '';
+        const has = String(t).trim().length > 0;
+        return `<tr style="height:${col123RowH.toFixed(1)}pt"><td class="rc">${ri + 1}</td><td>${esc(revitSafeText(t))}</td><td class="rchk">${has ? REVIT_CHECK_SVG : ''}</td></tr>`;
+      }).join('');
+
+      const matLeftRows = Array.from({ length: 10 }, (_, ri) => {
+        const m = materials[ri] || '';
+        const has = String(m).trim().length > 0;
+        return `<tr style="height:${col123RowH.toFixed(1)}pt"><td class="rc">${ri + 1}</td><td>${esc(revitSafeText(m))}</td><td class="rchk">${has ? REVIT_CHECK_SVG : ''}</td></tr>`;
+      }).join('');
+
+      const matRightRows = Array.from({ length: REVIT_MAX_MATERIALS - 10 }, (_, k) => {
+        const ri = 10 + k;
+        const m = materials[ri] || '';
+        const has = String(m).trim().length > 0;
+        return `<tr style="height:${matRightRowH.toFixed(1)}pt"><td class="rc">${ri + 1}</td><td>${esc(revitSafeText(m))}</td><td class="rchk">${has ? REVIT_CHECK_SVG : ''}</td></tr>`;
+      }).join('');
+
+      const weatherRows = periods.map((p) => `
+        <tr style="height:${weatherRowH.toFixed(1)}pt">
+          <td style="font-size:${isCompact ? 5.6 : 6.2}pt;padding:${isCompact ? '1.6pt' : '2.5pt'} 2pt">${esc(`${p.start} - ${p.end}`)}</td>
+          <td class="rchk">${p.condition === 0 ? REVIT_CHECK_SVG : ''}</td>
+          <td class="rchk">${p.condition === 1 ? REVIT_CHECK_SVG : ''}</td>
+          <td class="rchk">${p.condition === 2 ? REVIT_CHECK_SVG : ''}</td>
+        </tr>`).join('');
+
+      const actRows = Array.from({ length: REVIT_MAX_ACTS }, (_, ri) => {
+        const a = acts[ri] || {};
+        return `
+          <tr style="height:18pt">
+            <td class="rc">${ri + 1}</td>
+            <td style="padding:3.5pt 4pt">${esc(revitSafeText(a.text || ''))}</td>
+            <td class="rc">${esc(revitSafeText(a.volume || ''))}</td>
+            <td class="rc">${esc(revitSafeText(a.unit || ''))}</td>
+            <td style="padding:3.5pt 4pt">${esc(revitSafeText(revitFormatKendala(ri, a.note || '')))}</td>
+          </tr>`;
+      }).join('');
+
+      const dataBody = `
+        ${renderHeader(dayName, dt)}
+        <div class="revit-top-grid">
+          <table class="revit-tbl">
+            <colgroup><col style="width:18pt" /><col /><col style="width:28pt" /></colgroup>
+            <thead><tr style="background:${headerBg};height:18pt"><th>No</th><th>Tenaga Kerja</th><th>Jml</th></tr></thead>
+            <tbody>${workerRows}</tbody>
+          </table>
+          <table class="revit-tbl">
+            <colgroup><col style="width:18pt" /><col /><col style="width:20pt" /></colgroup>
+            <thead><tr style="background:${headerBg};height:18pt"><th>No</th><th>Alat Digunakan</th><th>Ada</th></tr></thead>
+            <tbody>${toolRows}</tbody>
+          </table>
+          <table class="revit-tbl">
+            <colgroup><col style="width:18pt" /><col /><col style="width:20pt" /></colgroup>
+            <thead><tr style="background:${headerBg};height:18pt"><th>No</th><th>Material Onsite</th><th>Ada</th></tr></thead>
+            <tbody>${matLeftRows}</tbody>
+          </table>
+          <div class="revit-col4">
+            <table class="revit-tbl">
+              <colgroup><col style="width:18pt" /><col /><col style="width:20pt" /></colgroup>
+              <thead><tr style="background:${headerBg};height:18pt"><th>No</th><th>Material Onsite</th><th>Ada</th></tr></thead>
+              <tbody>${matRightRows}</tbody>
+            </table>
+            <table class="revit-tbl revit-weather-tbl">
+              <colgroup><col /><col style="width:24pt" /><col style="width:28pt" /><col style="width:24pt" /></colgroup>
+              <thead><tr style="background:${headerBg};height:18pt">
+                <th style="font-size:6.5pt;padding:2pt">Cuaca</th>
+                <th style="font-size:6pt;padding:2pt 1pt">Cerah</th>
+                <th style="font-size:6pt;padding:2pt 1pt">Gerimis</th>
+                <th style="font-size:6pt;padding:2pt 1pt">Hujan</th>
+              </tr></thead>
+              <tbody>${weatherRows}</tbody>
+            </table>
+          </div>
+        </div>
+        <table class="revit-tbl revit-acts-tbl">
+          <colgroup><col style="width:22pt" /><col /><col style="width:46pt" /><col style="width:46pt" /><col style="width:34%" /></colgroup>
+          <thead><tr style="background:${headerBg};height:18pt">
+            <th>No</th><th>Kegiatan Pelaksanaan Hari Ini</th><th>Volume</th><th>Satuan</th><th>Kendala / Solusi Saat Pelaksanaan</th>
+          </tr></thead>
+          <tbody>${actRows}</tbody>
+        </table>
+        <div class="revit-sig-row">
+          <div class="revit-sig-col">
+            <div class="revit-sig-top">Mengetahui / Menyetujui,</div>
+            <div class="revit-sig-role">Ketua P2SP</div>
+            <div class="revit-sig-box">${ttdK ? `<img src="${ttdK}" alt="TTD Ketua" />` : ''}</div>
+            <div class="revit-sig-name">${esc(revitSafeText((rev && rev.ketua) || ''))}</div>
+          </div>
+          <div class="revit-sig-col">
+            <div class="revit-sig-top">Dibuat / Diperiksa Oleh,</div>
+            <div class="revit-sig-role">Pengawas Lapangan</div>
+            <div class="revit-sig-box">${ttdP ? `<img src="${ttdP}" alt="TTD Pengawas" />` : ''}</div>
+            <div class="revit-sig-name">${esc(revitSafeText((rev && rev.pengawas) || ''))}</div>
+          </div>
+        </div>`;
+      pages.push({ body: dataBody, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
+
+      const slots = getSlots(i) || [];
+      for (let start = 0; start < slots.length; start += REVIT_PHOTOS_PER_PAGE) {
+        const chunk = slots.slice(start, start + REVIT_PHOTOS_PER_PAGE);
+        const cards = chunk.map((s) => {
+          const src = resolvePhoto(s.id);
+          const aspect = (Number(s.aspect) > 0) ? Number(s.aspect) : REVIT_DEFAULT_ASPECT;
+          return `
+            <div class="revit-photo-card">
+              <div class="revit-photo-label">${esc(revitSafeText(s.label || ''))}</div>
+              <div class="revit-photo-box" style="aspect-ratio:${aspect}">
+                ${src ? `<img src="${src}" alt="${esc(revitSafeText(s.label || ''))}" />` : '<span class="revit-photo-empty">(Belum ada foto)</span>'}
+              </div>
+            </div>`;
+        }).join('');
+        pages.push({
+          body: `${renderHeader(dayName, dt)}<div class="revit-photo-grid">${cards}</div>`,
+          footerPrefix: `Dokumentasi ${dayName} (${dateStr})`,
+        });
+      }
+    }
+
+    const total = pages.length;
+    return pages.map((pg, idx) => `
+      <div class="revit-page${idx > 0 ? ' page-break' : ''}">
+        <div class="revit-page-body">${pg.body}</div>
+        <div class="revit-footer">${esc(`${pg.footerPrefix} - Hal. ${idx + 1}/${total}`)}</div>
+      </div>`).join('');
+  }
+
+  function buildRevitExcelHtml(title, rev, indices, getSlots, resolvePhoto) {
+    const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
+    const mulai = mondayOf((rev && rev.mulai) || new Date());
+    const B = '1px solid #000000';
+    const NB = 'none';
+    const thStyle = `background:#DCE6F2;border:${B};font-weight:bold;text-align:center;vertical-align:middle;font-size:8pt;padding:3px;`;
+    const tdC = `border:${B};text-align:center;vertical-align:middle;font-size:8pt;padding:2px 3px;`;
+    const tdL = `border:${B};text-align:left;vertical-align:middle;font-size:8pt;padding:2px 4px;`;
+    const sp = `border:${NB};width:6pt;`;
+    const colgroup = `
+      <colgroup>
+        <col style="width:22pt" /><col style="width:98pt" /><col style="width:28pt" />
+        <col style="width:6pt" />
+        <col style="width:22pt" /><col style="width:86pt" /><col style="width:22pt" />
+        <col style="width:6pt" />
+        <col style="width:22pt" /><col style="width:45pt" /><col style="width:45pt" /><col style="width:22pt" />
+        <col style="width:6pt" />
+        <col style="width:62pt" /><col style="width:26pt" /><col style="width:30pt" /><col style="width:26pt" />
+      </colgroup>`;
+
+    const sections = indices.map((i, dPos) => {
+      const day = (rev && rev.days && rev.days[i]) || {};
+      const dt = addDays(mulai, i);
+      const dayName = HARI_NAMA[i] || `H${i + 1}`;
+      const workers = Array.isArray(day.workers) ? day.workers : [];
+      const tools = Array.isArray(day.tools) ? day.tools : [];
+      const materials = Array.isArray(day.materials) ? day.materials : [];
+      const acts = Array.isArray(day.acts) ? day.acts : [];
+      const periods = revitGetWeatherPeriods(day);
+      const totalTopRows = Math.max(10, 5 + periods.length);
+
+      let topRowsHtml = '';
+      for (let r = 0; r < totalTopRows; r++) {
+        const w = workers[r];
+        const t = tools[r] || '';
+        const m = materials[r] || '';
+        const left3 = r < 10
+          ? `<td style="${tdC}">${r + 1}</td><td style="${tdL}">${esc(revitSafeText(w ? w.name : ''))}</td><td style="${tdC}">${w && Number(w.count) > 0 ? Number(w.count) : ''}</td>` +
+            `<td style="${sp}"></td>` +
+            `<td style="${tdC}">${r + 1}</td><td style="${tdL}">${esc(revitSafeText(t))}</td><td style="${tdC}">${String(t).trim() ? '✓' : ''}</td>` +
+            `<td style="${sp}"></td>` +
+            `<td style="${tdC}">${r + 1}</td><td colspan="2" style="${tdL}">${esc(revitSafeText(m))}</td><td style="${tdC}">${String(m).trim() ? '✓' : ''}</td>`
+          : `<td colspan="12" style="border:${NB}"></td>`;
+
+        let right4 = '';
+        if (r < 4) {
+          const mr = materials[10 + r] || '';
+          right4 = `<td style="${tdC}">${11 + r}</td><td colspan="2" style="${tdL}">${esc(revitSafeText(mr))}</td><td style="${tdC}">${String(mr).trim() ? '✓' : ''}</td>`;
+        } else if (r === 4) {
+          right4 = `<th style="${thStyle}">Cuaca</th><th style="${thStyle}font-size:7pt">Cerah</th><th style="${thStyle}font-size:7pt">Gerimis</th><th style="${thStyle}font-size:7pt">Hujan</th>`;
+        } else {
+          const p = periods[r - 5];
+          if (p) {
+            right4 = `<td style="${tdL}font-size:7pt">${esc(`${p.start} - ${p.end}`)}</td>` +
+              `<td style="${tdC}">${p.condition === 0 ? '✓' : ''}</td>` +
+              `<td style="${tdC}">${p.condition === 1 ? '✓' : ''}</td>` +
+              `<td style="${tdC}">${p.condition === 2 ? '✓' : ''}</td>`;
+          } else {
+            right4 = `<td colspan="4" style="border:${NB}"></td>`;
+          }
+        }
+        topRowsHtml += `<tr>${left3}<td style="${sp}"></td>${right4}</tr>`;
+      }
+
+      const actRowsHtml = Array.from({ length: REVIT_MAX_ACTS }, (_, r) => {
+        const a = acts[r] || {};
+        return `<tr>
+          <td style="${tdC}">${r + 1}</td>
+          <td colspan="5" style="${tdL}">${esc(revitSafeText(a.text || ''))}</td>
+          <td colspan="3" style="${tdC}">${esc(revitSafeText(a.volume || ''))}</td>
+          <td style="${tdC}">${esc(revitSafeText(a.unit || ''))}</td>
+          <td colspan="7" style="${tdL}">${esc(revitSafeText(revitFormatKendala(r, a.note || '')))}</td>
+        </tr>`;
+      }).join('');
+
+      const slots = getSlots(i) || [];
+      let photoRowsHtml = '';
+      if (slots.length) {
+        photoRowsHtml += `<tr><td colspan="17" style="border:${NB};height:12pt"></td></tr>`;
+        photoRowsHtml += `<tr><th colspan="7" style="background:#E8EEF5;border:${B};text-align:left;font-size:8pt;padding:3px 5px">Dokumentasi Foto — Kolom Kiri</th><td style="${sp}"></td><th colspan="9" style="background:#E8EEF5;border:${B};text-align:left;font-size:8pt;padding:3px 5px">Dokumentasi Foto — Kolom Kanan</th></tr>`;
+        for (let k = 0; k < slots.length; k += 2) {
+          const sl = slots[k];
+          const sr = slots[k + 1];
+          const lOk = sl && Boolean(resolvePhoto(sl.id));
+          const rOk = sr && Boolean(resolvePhoto(sr.id));
+          photoRowsHtml += `<tr>
+            <td colspan="5" style="background:#F7F9FC;border:${B};font-weight:bold;font-size:7.5pt;padding:3px 5px">${esc(revitSafeText(sl ? sl.label : ''))}</td>
+            <td colspan="2" style="${tdC}color:${lOk ? '#111111' : '#777777'}">${sl ? (lOk ? 'Foto terisi (lihat PDF)' : '(Belum ada foto)') : ''}</td>
+            <td style="${sp}"></td>
+            ${sr
+              ? `<td colspan="6" style="background:#F7F9FC;border:${B};font-weight:bold;font-size:7.5pt;padding:3px 5px">${esc(revitSafeText(sr.label || ''))}</td><td colspan="3" style="${tdC}color:${rOk ? '#111111' : '#777777'}">${rOk ? 'Foto terisi (lihat PDF)' : '(Belum ada foto)'}</td>`
+              : `<td colspan="9" style="border:${NB}"></td>`}
+          </tr>`;
+        }
+      }
+
+      const mb = (top, bottom) => `background:#F7F9FC;font-size:8pt;padding:2px 4px;border-left:${NB};border-right:${NB};border-top:${top ? B : NB};border-bottom:${bottom ? B : NB};`;
+      const metaRows = [
+        ['Nama Sekolah', revitSafeText((rev && rev.school) || ''), 'Hari', dayName],
+        ['NPSN', revitSafeText((rev && rev.npsn) || ''), 'Tanggal', revitFmtDateLong(dt)],
+        ['Kabupaten / Kota', revitSafeText((rev && rev.kab) || ''), 'Minggu Ke-', revitAngkaTerbilang(rev && rev.minggu)],
+        ['Provinsi', revitSafeText((rev && rev.prov) || ''), 'Bulan', revitAngkaTerbilang(rev && rev.bulan)],
+      ].map((mr, ri) => {
+        const t = ri === 0;
+        const b = ri === 3;
+        return `<tr>
+          <td colspan="2" style="${mb(t, b)}border-left:${B};font-weight:bold">${mr[0]}</td>
+          <td style="${mb(t, b)}font-weight:bold;text-align:center">:</td>
+          <td colspan="6" style="${mb(t, b)}">${esc(mr[1])}</td>
+          <td colspan="2" style="${mb(t, b)}font-weight:bold">${mr[2]}</td>
+          <td style="${mb(t, b)}font-weight:bold;text-align:center">:</td>
+          <td colspan="5" style="${mb(t, b)}border-right:${B}">${esc(mr[3])}</td>
+        </tr>`;
+      }).join('');
+
+      return `
+        ${dPos > 0 ? '<br style="page-break-before:always" />' : ''}
+        <table style="border-collapse:collapse;font-family:'Times New Roman',Times,serif;width:574pt">
+          ${colgroup}
+          <tr><td colspan="17" style="border:${NB};text-align:center;font-size:13pt;font-weight:bold;padding:2px">${REVIT_TITLE}</td></tr>
+          <tr><td colspan="17" style="border:${NB};text-align:center;font-size:8.5pt;font-weight:bold;padding:2px 2px 6px">${REVIT_SUBTITLE}</td></tr>
+          ${metaRows}
+          <tr><td colspan="17" style="border:${NB};height:8pt"></td></tr>
+          <tr>
+            <th style="${thStyle}">No</th><th style="${thStyle}">Tenaga Kerja</th><th style="${thStyle}">Jml</th>
+            <td style="${sp}"></td>
+            <th style="${thStyle}">No</th><th style="${thStyle}">Alat Digunakan</th><th style="${thStyle}">Ada</th>
+            <td style="${sp}"></td>
+            <th style="${thStyle}">No</th><th colspan="2" style="${thStyle}">Material Onsite</th><th style="${thStyle}">Ada</th>
+            <td style="${sp}"></td>
+            <th style="${thStyle}">No</th><th colspan="2" style="${thStyle}">Material Onsite</th><th style="${thStyle}">Ada</th>
+          </tr>
+          ${topRowsHtml}
+          <tr><td colspan="17" style="border:${NB};height:10pt"></td></tr>
+          <tr>
+            <th style="${thStyle}">No</th>
+            <th colspan="5" style="${thStyle}">Kegiatan Pelaksanaan Hari Ini</th>
+            <th colspan="3" style="${thStyle}">Volume</th>
+            <th style="${thStyle}">Satuan</th>
+            <th colspan="7" style="${thStyle}">Kendala / Solusi Saat Pelaksanaan</th>
+          </tr>
+          ${actRowsHtml}
+          <tr><td colspan="17" style="border:${NB};height:24pt"></td></tr>
+          <tr>
+            <td colspan="7" style="border:${NB};text-align:center;font-size:8pt">Mengetahui / Menyetujui,</td>
+            <td style="${sp}"></td>
+            <td colspan="9" style="border:${NB};text-align:center;font-size:8pt">Dibuat / Diperiksa Oleh,</td>
+          </tr>
+          <tr>
+            <td colspan="7" style="border:${NB};text-align:center;font-size:8.5pt;font-weight:bold">Ketua P2SP</td>
+            <td style="${sp}"></td>
+            <td colspan="9" style="border:${NB};text-align:center;font-size:8.5pt;font-weight:bold">Pengawas Lapangan</td>
+          </tr>
+          <tr><td colspan="17" style="border:${NB};height:42pt"></td></tr>
+          <tr>
+            <td colspan="7" style="border:${NB};text-align:center;font-size:8.5pt;font-weight:bold;text-decoration:underline">${esc(revitSafeText((rev && rev.ketua) || ''))}</td>
+            <td style="${sp}"></td>
+            <td colspan="9" style="border:${NB};text-align:center;font-size:8.5pt;font-weight:bold;text-decoration:underline">${esc(revitSafeText((rev && rev.pengawas) || ''))}</td>
+          </tr>
+          ${photoRowsHtml}
+        </table>`;
+    }).join('');
+
+    return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+<head><meta charset="UTF-8" /><title>${esc(title)}</title>
+<style>body{font-family:'Times New Roman',Times,serif;color:#000;} table{border-collapse:collapse;}</style>
+</head><body>${sections}</body></html>`;
+  }
+
+  async function buildRevitalisasiPdfBlobFromData(rev, indices, getSlots, resolvePhoto, ttdKSrc, ttdPSrc) {
+    const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
+    const mulai = mondayOf((rev && rev.mulai) || new Date());
+    const [ketuaImg, pengawasImg] = await Promise.all([loadImgSafe(ttdKSrc), loadImgSafe(ttdPSrc)]);
+    const headerBg = '#DCE6F2';
+    const pages = [];
+
+    for (const i of indices) {
+      const day = (rev && rev.days && rev.days[i]) || {};
+      const dt = addDays(mulai, i);
+      const dayName = HARI_NAMA[i] || `H${i + 1}`;
+      const dateStr = revitFmtDateLong(dt);
+
+      // 1. Halaman Data Harian
+      const dataPg = createRevitPageCanvas();
+      const ctx = dataPg.ctx;
+      let y = drawRevitHeader(ctx, rev, dayName, dt) + 8;
+
+      const workers = Array.isArray(day.workers) ? day.workers : [];
+      const tools = Array.isArray(day.tools) ? day.tools : [];
+      const materials = Array.isArray(day.materials) ? day.materials : [];
+      const acts = Array.isArray(day.acts) ? day.acts : [];
+      const periods = revitGetWeatherPeriods(day);
+
+      const weatherCount = Math.max(1, Math.min(REVIT_MAX_WEATHER, periods.length));
+      const isCompact = weatherCount > 5;
+      const weatherRowH = isCompact ? 11.6 : 14.0;
+      const matRightRowH = isCompact ? 13.0 : 16.5;
+      const headerH = 18.0;
+      const totalCol4H = headerH + 4 * matRightRowH + headerH + weatherCount * weatherRowH;
+      const col123RowH = (totalCol4H - headerH) / 10.0;
+
+      const gap = 4.0;
+      const avail = REVIT_USABLE_W - gap * 3;
+      const w1 = avail * 0.27;
+      const w2 = avail * 0.23;
+      const w3 = avail * 0.24;
+      const w4 = avail * 0.26;
+
+      const x1 = REVIT_MARGIN;
+      const x2 = x1 + w1 + gap;
+      const x3 = x2 + w2 + gap;
+      const x4 = x3 + w3 + gap;
+
+      const y1 = drawRevitTable(ctx, x1, y, w1, [{ fixed: 18 }, { flex: 1 }, { fixed: 28 }], [
+        { bg: headerBg, minHeight: headerH, cells: [{ text: 'No', bold: true, align: 'center' }, { text: 'Tenaga Kerja', bold: true, align: 'center' }, { text: 'Jml', bold: true, align: 'center' }] },
+        ...Array.from({ length: REVIT_MAX_WORKERS }, (_, ri) => {
+          const w = workers[ri];
+          const cnt = w && Number(w.count) > 0 ? String(Number(w.count)) : '';
+          return {
+            minHeight: col123RowH,
+            cells: [{ text: String(ri + 1), align: 'center' }, { text: w ? w.name : '' }, { text: cnt, align: 'center' }],
+          };
+        }),
+      ]);
+
+      const y2 = drawRevitTable(ctx, x2, y, w2, [{ fixed: 18 }, { flex: 1 }, { fixed: 20 }], [
+        { bg: headerBg, minHeight: headerH, cells: [{ text: 'No', bold: true, align: 'center' }, { text: 'Alat Digunakan', bold: true, align: 'center' }, { text: 'Ada', bold: true, align: 'center' }] },
+        ...Array.from({ length: REVIT_MAX_TOOLS }, (_, ri) => {
+          const t = tools[ri] || '';
+          return {
+            minHeight: col123RowH,
+            cells: [{ text: String(ri + 1), align: 'center' }, { text: t }, { check: String(t).trim().length > 0 }],
+          };
+        }),
+      ]);
+
+      const y3 = drawRevitTable(ctx, x3, y, w3, [{ fixed: 18 }, { flex: 1 }, { fixed: 20 }], [
+        { bg: headerBg, minHeight: headerH, cells: [{ text: 'No', bold: true, align: 'center' }, { text: 'Material Onsite', bold: true, align: 'center' }, { text: 'Ada', bold: true, align: 'center' }] },
+        ...Array.from({ length: 10 }, (_, ri) => {
+          const m = materials[ri] || '';
+          return {
+            minHeight: col123RowH,
+            cells: [{ text: String(ri + 1), align: 'center' }, { text: m }, { check: String(m).trim().length > 0 }],
+          };
+        }),
+      ]);
+
+      const y4Mid = drawRevitTable(ctx, x4, y, w4, [{ fixed: 18 }, { flex: 1 }, { fixed: 20 }], [
+        { bg: headerBg, minHeight: headerH, cells: [{ text: 'No', bold: true, align: 'center' }, { text: 'Material Onsite', bold: true, align: 'center' }, { text: 'Ada', bold: true, align: 'center' }] },
+        ...Array.from({ length: REVIT_MAX_MATERIALS - 10 }, (_, k) => {
+          const ri = 10 + k;
+          const m = materials[ri] || '';
+          return {
+            minHeight: matRightRowH,
+            cells: [{ text: String(ri + 1), align: 'center' }, { text: m }, { check: String(m).trim().length > 0 }],
+          };
+        }),
+      ]);
+
+      const y4 = drawRevitTable(ctx, x4, y4Mid, w4, [{ flex: 1 }, { fixed: 24 }, { fixed: 28 }, { fixed: 24 }], [
+        {
+          bg: headerBg,
+          minHeight: headerH,
+          cells: [
+            { text: 'Cuaca', bold: true, align: 'center', fontSize: 6.5, padX: 2, padY: 2 },
+            { text: 'Cerah', bold: true, align: 'center', fontSize: 6.0, padX: 1, padY: 2 },
+            { text: 'Gerimis', bold: true, align: 'center', fontSize: 6.0, padX: 1, padY: 2 },
+            { text: 'Hujan', bold: true, align: 'center', fontSize: 6.0, padX: 1, padY: 2 },
+          ],
+        },
+        ...periods.map((p) => ({
+          minHeight: weatherRowH,
+          cells: [
+            { text: `${p.start} - ${p.end}`, fontSize: isCompact ? 5.6 : 6.2, padX: 2, padY: isCompact ? 1.6 : 2.5 },
+            { check: p.condition === 0 },
+            { check: p.condition === 1 },
+            { check: p.condition === 2 },
+          ],
+        })),
+      ]);
+
+      y = Math.max(y1, y2, y3, y4) + 10;
+
+      // Tabel Kegiatan Pelaksanaan Hari Ini (10 baris)
+      y = drawRevitTable(ctx, REVIT_MARGIN, y, REVIT_USABLE_W, [
+        { fixed: 22 }, { flex: 4 }, { fixed: 46 }, { fixed: 46 }, { flex: 3 },
+      ], [
+        {
+          bg: headerBg,
+          minHeight: 18.0,
+          cells: [
+            { text: 'No', bold: true, align: 'center' },
+            { text: 'Kegiatan Pelaksanaan Hari Ini', bold: true, align: 'center' },
+            { text: 'Volume', bold: true, align: 'center' },
+            { text: 'Satuan', bold: true, align: 'center' },
+            { text: 'Kendala / Solusi Saat Pelaksanaan', bold: true, align: 'center' },
+          ],
+        },
+        ...Array.from({ length: REVIT_MAX_ACTS }, (_, ri) => {
+          const a = acts[ri] || {};
+          return {
+            minHeight: 18.0,
+            cells: [
+              { text: String(ri + 1), align: 'center' },
+              { text: a.text || '', padX: 4, padY: 3.5 },
+              { text: a.volume || '', align: 'center' },
+              { text: a.unit || '', align: 'center' },
+              { text: revitFormatKendala(ri, a.note || ''), padX: 4, padY: 3.5 },
+            ],
+          };
+        }),
+      ]);
+
+      // Tanda tangan (selisih 2 cm + 12pt padding atas sesuai lib/pdf_filler.dart, jaga agar tidak menabrak footer)
+      const sigBlockH = 92;
+      const footerTop = REVIT_PT_H - REVIT_MARGIN - 12;
+      const preferredSigY = y + 56.7 + 12;
+      if (preferredSigY + sigBlockH <= footerTop) {
+        drawRevitSignatures(ctx, preferredSigY, rev, ketuaImg, pengawasImg);
+        pages.push({ canvas: dataPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
+      } else if (y + 12 + sigBlockH <= footerTop) {
+        drawRevitSignatures(ctx, footerTop - sigBlockH, rev, ketuaImg, pengawasImg);
+        pages.push({ canvas: dataPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
+      } else {
+        pages.push({ canvas: dataPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
+        const sigPg = createRevitPageCanvas();
+        const sy = drawRevitHeader(sigPg.ctx, rev, dayName, dt) + 24;
+        drawRevitSignatures(sigPg.ctx, sy, rev, ketuaImg, pengawasImg);
+        pages.push({ canvas: sigPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
+      }
+
+      // 2. Halaman Dokumentasi Foto (maksimal 8 foto per halaman = 4 baris x 2 kolom)
+      const slots = getSlots(i) || [];
+      for (let start = 0; start < slots.length; start += REVIT_PHOTOS_PER_PAGE) {
+        const chunk = slots.slice(start, start + REVIT_PHOTOS_PER_PAGE);
+        const imgs = await Promise.all(chunk.map((s) => loadImgSafe(resolvePhoto(s.id))));
+        const pg = createRevitPageCanvas();
+        const pctx = pg.ctx;
+        let py = drawRevitHeader(pctx, rev, dayName, dt) + 6;
+
+        for (let k = 0; k < chunk.length; k += 2) {
+          const lh = drawRevitPhotoCard(pctx, REVIT_MARGIN, py, chunk[k], imgs[k]);
+          let rh = 0;
+          if (k + 1 < chunk.length) {
+            rh = drawRevitPhotoCard(pctx, REVIT_MARGIN + REVIT_SLOT_W + REVIT_SLOT_GAP, py, chunk[k + 1], imgs[k + 1]);
+          }
+          py += Math.max(lh, rh) + 4;
+        }
+        pages.push({ canvas: pg.canvas, footerPrefix: `Dokumentasi ${dayName} (${dateStr})` });
+      }
+    }
+
+    const total = pages.length;
+    for (let pi = 0; pi < total; pi++) {
+      const fctx = pages[pi].canvas.getContext('2d');
+      fctx.fillStyle = '#757575';
+      revitSetFont(fctx, 7, false);
+      fctx.textAlign = 'right';
+      fctx.textBaseline = 'bottom';
+      fctx.fillText(`${pages[pi].footerPrefix} - Hal. ${pi + 1}/${total}`, REVIT_PT_W - REVIT_MARGIN, REVIT_PT_H - REVIT_MARGIN);
+    }
+
+    return buildPdfBlobFromCanvases(pages.map((p) => p.canvas), { quality: 0.90 });
   }
 
   async function buildRevitalisasiPdfBlob(client, activeSlotsFn, { dayIndex = null } = {}) {
-    const { HARI_NAMA, CUACA_NAMA, mondayOf, addDays, formatDisplayDateId } = global.SiteApi;
     const rev = client.workspace.revitalisasi;
     const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
-    const composer = new A4PageComposer(`Revitalisasi — ${rev.school} (Minggu ${rev.minggu})`);
     const ttdK = rev.sigKetuaMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_ketua') : '';
     const ttdP = rev.sigPengawasMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_pengawas') : '';
-
-    for (let idx = 0; idx < indices.length; idx++) {
-      const i = indices[idx];
-      if (idx > 0) composer.newPage();
-      const day = rev.days[i] || {};
-      const dt = addDays(mondayOf(rev.mulai), i);
-      const cuacaStr = (day.weatherPeriods || []).map((w) => `${w.start || '07:00'}-${w.end || '16:00'}: ${CUACA_NAMA[w.condition] || '-'}`).join('; ') || '-';
-
-      composer.addBanner(
-        `LAPORAN HARIAN REVITALISASI — ${HARI_NAMA[i]} (H${i + 1})`,
-        `${rev.school || 'Sekolah'} • ${formatDisplayDateId(dt)}`,
-        [
-          ['Sekolah', `${rev.school || '-'} (NPSN: ${rev.npsn || '-'})`],
-          ['Tanggal', formatDisplayDateId(dt)],
-          ['Wilayah', `${rev.kab || '-'}, ${rev.prov || '-'}`],
-          ['Periode', `Minggu ${rev.minggu} / Bulan ${rev.bulan}`],
-          ['Cuaca', cuacaStr],
-          ['Ketua / Pengawas', `${rev.ketua || '-'} / ${rev.pengawas || '-'}`],
-        ],
-      );
-
-      composer.addSectionTitle('1. Tenaga Kerja, Alat & Bahan');
-      composer.addTable(
-        ['No', 'Jenis Tenaga Kerja', 'Jumlah'],
-        (day.workers || []).map((w, wi) => [String(wi + 1), w.name || '-', `${w.count || 0} orang`]),
-        [1, 6, 3],
-      );
-      composer.addTable(
-        ['Kategori', 'Daftar Digunakan'],
-        [
-          ['Alat Kerja', (day.tools || []).join(', ') || '-'],
-          ['Bahan Material', (day.materials || []).join(', ') || '-'],
-        ],
-        [2.5, 7.5],
-      );
-
-      composer.addSectionTitle('2. Uraian Kegiatan Harian');
-      composer.addTable(
-        ['No', 'Uraian Pekerjaan', 'Volume', 'Keterangan'],
-        (day.acts || []).length
-          ? (day.acts || []).map((a, ai) => [String(ai + 1), a.text || '-', `${a.volume || ''} ${a.unit || ''}`.trim() || '-', a.note || '-'])
-          : [['-', 'Belum ada kegiatan dicatat', '-', '-']],
-        [0.9, 5.2, 1.8, 2.1],
-      );
-
-      const slots = activeSlotsFn(i) || [];
-      const filled = slots
-        .map((s) => ({ label: s.label, src: photoSrcOf(client, 'revit', s.id) }))
-        .filter((x) => x.src);
-      if (filled.length) {
-        composer.addSectionTitle(`3. Dokumentasi Foto Lapangan (${filled.length} Foto)`);
-        await composer.addPhotoGrid(filled, 2);
-      }
-
-      await composer.addSignatures(
-        'Mengetahui, Ketua P2SP',
-        rev.ketua,
-        ttdK,
-        'Diperiksa, Pengawas Lapangan',
-        rev.pengawas,
-        ttdP,
-      );
-    }
-
-    return composer.finalizePdfBlob();
+    const getSlots = typeof activeSlotsFn === 'function'
+      ? (i) => activeSlotsFn(i)
+      : (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i);
+    return buildRevitalisasiPdfBlobFromData(
+      rev,
+      indices,
+      getSlots,
+      (slotId) => photoSrcOf(client, 'revit', slotId),
+      ttdK,
+      ttdP,
+    );
   }
 
-  async function exportRevitalisasi(client, activeSlotsFn, { dayIndex = null, format = 'pdf', modalRoot = null } = {}) {
-    const rev = client.workspace.revitalisasi;
-    const label = safeFilename(dayIndex != null ? `Revitalisasi_M${rev.minggu}_H${dayIndex + 1}` : `Revitalisasi_M${rev.minggu}_Lengkap`);
+  async function exportRevitalisasiData(rev, getSlots, resolvePhoto, ttdK, ttdP, { dayIndex = null, format = 'pdf', modalRoot = null } = {}) {
+    const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
+    const label = revitExportFilename(rev, dayIndex);
     if (format === 'xls') {
-      const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
-      const htmlParts = indices.map((i) => buildRevitDayHtml(client, rev, i, activeSlotsFn(i), { includePhotos: false })).join('<br/>');
-      return downloadExcelHtml(`${label}.xls`, label, htmlParts, modalRoot);
+      const rawHtml = buildRevitExcelHtml(label, rev, indices, getSlots, resolvePhoto);
+      return downloadExcelHtml(`${label}.xls`, label, '', modalRoot, { rawHtml });
     }
     if (format === 'print') {
-      const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
-      const htmlParts = indices.map((i, idx) => `${idx > 0 ? '<div class="page-break"></div>' : ''}${buildRevitDayHtml(client, rev, i, activeSlotsFn(i), { includePhotos: true })}`).join('');
-      printInPage(label, htmlParts);
+      const html = buildRevitPrintHtml(rev, indices, getSlots, resolvePhoto, ttdK, ttdP);
+      printInPage(label, html);
       return null;
     }
-    const pdfBlob = await buildRevitalisasiPdfBlob(client, activeSlotsFn, { dayIndex });
+    const pdfBlob = await buildRevitalisasiPdfBlobFromData(rev, indices, getSlots, resolvePhoto, ttdK, ttdP);
     showDownloadReadyModal(modalRoot, {
       blob: pdfBlob,
       filename: `${label}.pdf`,
@@ -685,6 +1606,23 @@
       summary: `PDF Laporan Revitalisasi (${dayIndex != null ? '1 Hari' : '7 Hari'}) lengkap foto & TTD`,
     });
     return pdfBlob;
+  }
+
+  async function exportRevitalisasi(client, activeSlotsFn, { dayIndex = null, format = 'pdf', modalRoot = null } = {}) {
+    const rev = client.workspace.revitalisasi;
+    const ttdK = rev.sigKetuaMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_ketua') : '';
+    const ttdP = rev.sigPengawasMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_pengawas') : '';
+    const getSlots = typeof activeSlotsFn === 'function'
+      ? (i) => activeSlotsFn(i)
+      : (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i);
+    return exportRevitalisasiData(
+      rev,
+      getSlots,
+      (slotId) => photoSrcOf(client, 'revit', slotId),
+      ttdK,
+      ttdP,
+      { dayIndex, format, modalRoot },
+    );
   }
 
   async function exportRehab(client, { dayIndex = null, format = 'pdf', modalRoot = null } = {}) {
@@ -915,9 +1853,41 @@
   }
 
   /** Ekspor laporan kiriman dari Panel Admin ke PDF asli / Excel. */
-  async function exportAdminSubmission(sub, { format = 'pdf', modalRoot = null } = {}) {
+  async function exportAdminSubmission(sub, { format = 'pdf', modalRoot = null, client = null } = {}) {
+    const thumbs = (sub && sub.payloadJson && sub.payloadJson.photoThumbnails) || {};
+    const isRevit = sub &&
+      (sub.programType === 'revitalisasi' || String(sub.programName || '').toLowerCase() === 'revitalisasi') &&
+      sub.payloadJson &&
+      Array.isArray(sub.payloadJson.days);
+
+    if (isRevit) {
+      const rev = {
+        ...sub.payloadJson,
+        minggu: sub.payloadJson.minggu != null ? sub.payloadJson.minggu : (sub.weekNumber || 1),
+      };
+      const idMatch = /_H([1-7])(?:$|_)/i.exec(String(sub.id || ''));
+      const dayIndex = idMatch ? Number(idMatch[1]) - 1 : null;
+      const toSrc = (raw) => {
+        if (!raw || typeof raw !== 'string') return '';
+        return raw.startsWith('data:') ? raw : `data:image/jpeg;base64,${raw}`;
+      };
+      const resolvePhoto = (slotId) => toSrc(
+        thumbs[slotId] || thumbs[`${slotId}.jpg`] || thumbs[`${slotId}.png`] || '',
+      );
+      const ttdK = rev.sigKetuaMode === 'custom' ? resolvePhoto('ttd_ketua') : '';
+      const ttdP = rev.sigPengawasMode === 'custom' ? resolvePhoto('ttd_pengawas') : '';
+      const cfg = client && client.revitConfig ? client.revitConfig : null;
+      return exportRevitalisasiData(
+        rev,
+        (i) => resolveRevitSlotsFromData(rev, cfg, i),
+        resolvePhoto,
+        ttdK,
+        ttdP,
+        { dayIndex, format, modalRoot },
+      );
+    }
+
     const title = safeFilename(`Laporan_${sub.username || 'user'}_${sub.programType || 'proyek'}_M${sub.weekNumber || 1}`);
-    const thumbs = (sub.payloadJson && sub.payloadJson.photoThumbnails) || {};
     const keys = Object.keys(thumbs);
     if (format === 'xls') {
       const html = `<h1>${esc(sub.title || sub.programName)}</h1>

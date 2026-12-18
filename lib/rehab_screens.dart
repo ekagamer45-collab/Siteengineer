@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'camera_screen.dart';
@@ -8,6 +9,7 @@ import 'crop_screen.dart';
 import 'export_ui.dart';
 import 'history_controls.dart';
 import 'models.dart';
+import 'period_switcher_bar.dart';
 import 'rehab_models.dart';
 import 'send_report_ui.dart';
 import 'store.dart';
@@ -50,7 +52,8 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
 
   void _onStoreChanged() {
     if (!mounted) return;
-    if (widget.store.historyRevision != _lastRev) {
+    if (widget.customProgram == null ||
+        widget.store.historyRevision != _lastRev) {
       _loadFromStore();
     }
     setState(() {});
@@ -105,50 +108,78 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
     final pptkNama = TextEditingController(text: _proj.pptkNama);
     final pengawasLap = TextEditingController(text: _proj.pengawasLapangan);
     final pelaksanaLap = TextEditingController(text: _proj.pelaksanaLapangan);
+    DateTime pickedMulai =
+        DateTime(_proj.mulai.year, _proj.mulai.month, _proj.mulai.day);
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Identitas Proyek & Penandatangan'),
-        content: SizedBox(
-          width: 420,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: instansi,
-                  maxLines: 2,
-                  decoration: const InputDecoration(labelText: 'Instansi'),
-                ),
-                TextField(
-                  controller: nama,
-                  maxLines: 2,
-                  decoration: const InputDecoration(labelText: 'Nama Pekerjaan'),
-                ),
-                TextField(
-                  controller: lokasi,
-                  decoration: const InputDecoration(labelText: 'Lokasi'),
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: minggu,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'Minggu Ke-'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Identitas Proyek & Penandatangan'),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: instansi,
+                    maxLines: 2,
+                    decoration: const InputDecoration(labelText: 'Instansi'),
+                  ),
+                  TextField(
+                    controller: nama,
+                    maxLines: 2,
+                    decoration:
+                        const InputDecoration(labelText: 'Nama Pekerjaan'),
+                  ),
+                  TextField(
+                    controller: lokasi,
+                    decoration: const InputDecoration(labelText: 'Lokasi'),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: minggu,
+                          keyboardType: TextInputType.number,
+                          decoration:
+                              const InputDecoration(labelText: 'Minggu Ke-'),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: TextField(
-                        controller: nilai,
-                        decoration: const InputDecoration(labelText: 'Nilai Kontrak'),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: nilai,
+                          decoration:
+                              const InputDecoration(labelText: 'Nilai Kontrak'),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Tanggal Senin minggu ini',
+                        style: TextStyle(fontSize: 13)),
+                    subtitle: Text(formatShortDateId(pickedMulai),
+                        style: const TextStyle(fontSize: 12)),
+                    trailing: const Icon(Icons.calendar_month, size: 20),
+                    onTap: () async {
+                      final d = await showDatePicker(
+                        context: ctx,
+                        initialDate: pickedMulai,
+                        firstDate: DateTime(2024),
+                        lastDate: DateTime(2035),
+                      );
+                      if (d != null) {
+                        setDlgState(() {
+                          pickedMulai = DateTime(
+                              d.year, d.month, d.day - (d.weekday - 1));
+                        });
+                      }
+                    },
+                  ),
                 TextField(
                   controller: spk,
                   decoration: const InputDecoration(labelText: 'Nomor SPK'),
@@ -209,10 +240,27 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
             child: const Text('Simpan'),
           ),
         ],
+        ),
       ),
     );
 
     if (ok == true) {
+      final newMinggu = int.tryParse(minggu.text.trim()) ?? _proj.minggu;
+      final dateChanged = pickedMulai.year != _proj.mulai.year ||
+          pickedMulai.month != _proj.mulai.month ||
+          pickedMulai.day != _proj.mulai.day;
+      if (widget.customProgram == null &&
+          (dateChanged || newMinggu != _proj.minggu)) {
+        widget.store.switchRehabWeek(
+          newMinggu,
+          pickedMulai,
+          keepArchivedWeekNumber: dateChanged && newMinggu == _proj.minggu,
+        );
+        _loadFromStore();
+      } else {
+        _proj.minggu = newMinggu;
+        _proj.mulai = pickedMulai;
+      }
       _proj.instansi = instansi.text.trim();
       _proj.namaPekerjaan = nama.text.trim();
       _proj.lokasi = lokasi.text.trim();
@@ -224,7 +272,6 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
       _proj.waktuPelaksanaan = waktu.text.trim();
       _proj.konsultanPengawas = konsultan.text.trim();
       _proj.kontraktorPelaksana = kontraktor.text.trim();
-      _proj.minggu = int.tryParse(minggu.text.trim()) ?? _proj.minggu;
       _proj.ppkNama = ppkNama.text.trim();
       _proj.pptkNama = pptkNama.text.trim();
       _proj.pengawasLapangan = pengawasLap.text.trim();
@@ -480,28 +527,39 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
                         style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700, height: 1.3),
                       ),
                       const SizedBox(height: 10),
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                _exportReport(singleDayIndex: singleDayIndex);
-                              },
-                              icon: const Icon(Icons.download_rounded, size: 16),
-                              label: const Text('Unduh Excel/PDF', style: TextStyle(fontSize: 12)),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _exportReport(singleDayIndex: singleDayIndex);
+                            },
+                            icon: const Icon(Icons.download_rounded, size: 16),
+                            label: const Text(
+                              'Unduh Excel/PDF',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0B3C7D)),
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                _syncToCloud(dayIndex: singleDayIndex);
-                              },
-                              icon: const Icon(Icons.send_rounded, size: 16),
-                              label: const Text('Kirim ke Admin', style: TextStyle(fontSize: 12)),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF0B3C7D),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _syncToCloud(dayIndex: singleDayIndex);
+                            },
+                            icon: const Icon(Icons.send_rounded, size: 16),
+                            label: const Text(
+                              'Kirim ke Admin',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                           ),
                         ],
@@ -542,28 +600,29 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
                       const SizedBox(height: 4),
                       Text(
                         'Format: 0%-Pengawas_${hariNama[dayIdx].toLowerCase()}_... Berisi dokumen khusus foto progres 0% saja (kondisi awal lahan).',
-                        style: TextStyle(fontSize: 11, color: Colors.grey.shade700, height: 1.3),
+                        style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700, height: 1.3),
                       ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                _exportSingleProgressStage(stagePct: 0, dayIndex: dayIdx);
-                              },
-                              icon: const Icon(Icons.download_rounded, size: 15),
-                              label: const Text('Unduh Excel/PDF (0%)', style: TextStyle(fontSize: 11)),
-                            ),
-                          ),
-                        ],
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _exportSingleProgressStage(stagePct: 0, dayIndex: dayIdx);
+                        },
+                        icon: const Icon(Icons.download_rounded, size: 16),
+                        label: const Text(
+                          'Unduh Excel/PDF (0%)',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
                       ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               // Card Dokumen 3: 50%-Pengawas (Pondasi & Bangun Rumah)
               Card(
                 elevation: 1,
@@ -595,28 +654,29 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
                       const SizedBox(height: 4),
                       Text(
                         'Format: 50%-Pengawas_${hariNama[dayIdx].toLowerCase()}_... Berisi dokumen khusus foto progres 50% saja (pondasi & dinding).',
-                        style: TextStyle(fontSize: 11, color: Colors.grey.shade700, height: 1.3),
+                        style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700, height: 1.3),
                       ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                _exportSingleProgressStage(stagePct: 50, dayIndex: dayIdx);
-                              },
-                              icon: const Icon(Icons.download_rounded, size: 15),
-                              label: const Text('Unduh Excel/PDF (50%)', style: TextStyle(fontSize: 11)),
-                            ),
-                          ),
-                        ],
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _exportSingleProgressStage(stagePct: 50, dayIndex: dayIdx);
+                        },
+                        icon: const Icon(Icons.download_rounded, size: 16),
+                        label: const Text(
+                          'Unduh Excel/PDF (50%)',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
                       ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               // Card Dokumen 4: 100%-Pengawas (Rumah Utuh Selesai)
               Card(
                 elevation: 1,
@@ -648,28 +708,29 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
                       const SizedBox(height: 4),
                       Text(
                         'Format: 100%-Pengawas_${hariNama[dayIdx].toLowerCase()}_... Berisi dokumen khusus foto progres 100% saja (rumah jadi rapi).',
-                        style: TextStyle(fontSize: 11, color: Colors.grey.shade700, height: 1.3),
+                        style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700, height: 1.3),
                       ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                _exportSingleProgressStage(stagePct: 100, dayIndex: dayIdx);
-                              },
-                              icon: const Icon(Icons.download_rounded, size: 15),
-                              label: const Text('Unduh Excel/PDF (100%)', style: TextStyle(fontSize: 11)),
-                            ),
-                          ),
-                        ],
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _exportSingleProgressStage(stagePct: 100, dayIndex: dayIdx);
+                        },
+                        icon: const Icon(Icons.download_rounded, size: 16),
+                        label: const Text(
+                          'Unduh Excel/PDF (100%)',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
                       ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               // Card Dokumen 5: Gabungan 0_50_100-Pengawas
               Card(
                 elevation: 1,
@@ -701,31 +762,42 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
                       const SizedBox(height: 4),
                       Text(
                         'Format: 0_50_100-Pengawas_${hariNama[dayIdx].toLowerCase()}_... Berisi gabungan 3 tahap (0%, 50%, 100%).',
-                        style: TextStyle(fontSize: 11, color: Colors.grey.shade700, height: 1.3),
+                        style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700, height: 1.3),
                       ),
-                      const SizedBox(height: 8),
-                      Row(
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                _exportProgress0_50_100(dayIndex: dayIdx);
-                              },
-                              icon: const Icon(Icons.download_rounded, size: 15),
-                              label: const Text('Unduh Gabungan (Excel/PDF)', style: TextStyle(fontSize: 11)),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _exportProgress0_50_100(dayIndex: dayIdx);
+                            },
+                            icon: const Icon(Icons.download_rounded, size: 16),
+                            label: const Text(
+                              'Unduh Gabungan (Excel/PDF)',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade800),
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                _syncToCloud(dayIndex: singleDayIndex);
-                              },
-                              icon: const Icon(Icons.send_rounded, size: 15),
-                              label: const Text('Kirim ke Admin', style: TextStyle(fontSize: 11)),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.teal.shade800,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _syncToCloud(dayIndex: singleDayIndex);
+                            },
+                            icon: const Icon(Icons.send_rounded, size: 16),
+                            label: const Text(
+                              'Kirim ke Admin',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                           ),
                         ],
@@ -757,13 +829,10 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
   }
 
   int _dayPhotoCount(int dayIdx) {
-    int c = 0;
-    for (var s = 0; s < 6; s++) {
-      if (File('${_photoDir.path}/rehab_H${dayIdx + 1}_${s + 1}.jpg').existsSync()) {
-        c++;
-      }
-    }
-    return c;
+    return widget.store.countRehabDayPhotos(
+      dayIdx,
+      overrideDir: _photoDir,
+    );
   }
 
   @override
@@ -853,32 +922,44 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: const BorderSide(color: Colors.white54),
-                          ),
-                          onPressed: _openProgressEditor,
-                          icon: const Icon(Icons.analytics_outlined, size: 18),
-                          label: const Text('Kelola Bobot & Progres'),
-                        ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white54),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: Colors.amber.shade700,
-                            foregroundColor: Colors.black,
-                          ),
-                          onPressed: () => _showDocumentSelectionSheet(),
-                          icon: const Icon(Icons.download_rounded, size: 18),
-                          label: const Text('Unduh / Kirim Laporan'),
-                        ),
+                      onPressed: _openProgressEditor,
+                      icon: const Icon(Icons.analytics_outlined, size: 18),
+                      label: const Text(
+                        'Kelola Bobot & Progres Fisik',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 13),
                       ),
-                    ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.amber.shade700,
+                        foregroundColor: Colors.black,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: () => _showDocumentSelectionSheet(),
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: const Text(
+                        'Unduh / Kirim Berkas Laporan',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 8),
                   SizedBox(
@@ -887,10 +968,16 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
                       style: OutlinedButton.styleFrom(
                         foregroundColor: Colors.white,
                         side: const BorderSide(color: Colors.white38),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
                       ),
                       onPressed: _openPreview,
                       icon: const Icon(Icons.preview_outlined, size: 18),
-                      label: const Text('Preview Laporan, Kurva S & Foto'),
+                      label: const Text(
+                        'Preview Laporan, Kurva S & Foto',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -900,10 +987,17 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
                       style: FilledButton.styleFrom(
                         backgroundColor: Colors.teal.shade700,
                         foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
                       ),
                       onPressed: _openProgressStagesManager,
                       icon: const Icon(Icons.collections_rounded, size: 18),
-                      label: const Text('Dokumentasi Progres Khusus (0%, 50%, 100%)'),
+                      label: const Text(
+                        'Dokumentasi Progres Khusus (0%, 50%, 100%)',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 12.5),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -935,6 +1029,53 @@ class _RehabHomeScreenState extends State<RehabHomeScreen> {
               ),
             ),
           ),
+          if (widget.customProgram == null)
+            PeriodSwitcherBar(
+              title: 'Periode Minggu Rehabilitasi (Tersimpan Otomatis)',
+              activeLabel:
+                  'Minggu ${_proj.minggu} • ${formatWeekRangeId(_proj.mulai)}',
+              accentColor: const Color(0xFF00796B),
+              savedPeriods: [
+                for (final item in widget.store.getSavedRehabWeeks())
+                  SavedPeriodOption(
+                    date: item.date,
+                    label:
+                        'M${item.week} (${item.date.day}/${item.date.month})',
+                    photoCount: item.photoCount,
+                    isCurrent: item.isCurrent,
+                  ),
+              ],
+              onPrev: () {
+                widget.store.switchRehabToDate(
+                    _proj.mulai.subtract(const Duration(days: 7)));
+                _loadFromStore();
+                if (mounted) setState(() {});
+              },
+              onNext: () {
+                widget.store
+                    .switchRehabToDate(_proj.mulai.add(const Duration(days: 7)));
+                _loadFromStore();
+                if (mounted) setState(() {});
+              },
+              onPickDate: () async {
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: _proj.mulai,
+                  firstDate: DateTime(2024),
+                  lastDate: DateTime(2035),
+                );
+                if (picked != null) {
+                  widget.store.switchRehabToDate(picked);
+                  _loadFromStore();
+                  if (mounted) setState(() {});
+                }
+              },
+              onSelectSaved: (d) {
+                widget.store.switchRehabToDate(d);
+                _loadFromStore();
+                if (mounted) setState(() {});
+              },
+            ),
           const SizedBox(height: 12),
 
           const Padding(
@@ -1090,8 +1231,8 @@ class _RehabDayScreenState extends State<RehabDayScreen>
     if (!mounted) return;
     if (widget.store.historyRevision != _lastRev) {
       _syncProj();
-      setState(() {});
     }
+    setState(() {});
   }
 
   void _notifyChange() {
@@ -1110,7 +1251,7 @@ class _RehabDayScreenState extends State<RehabDayScreen>
       widget.store.rehabChanged(forceCheckpoint: true);
     }
     widget.onChanged(_proj);
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   @override
@@ -1589,18 +1730,9 @@ class _RehabDayScreenState extends State<RehabDayScreen>
     if (confirm == true) {
       for (var s = 0; s < 6; s++) {
         final slotId = 'rehab_H${widget.dayIndex + 1}_${s + 1}';
-        final file = File('${widget.photoDir.path}/$slotId.jpg');
-        try {
-          FileImage(file).evict();
-        } catch (_) {}
-        if (file.existsSync()) file.deleteSync();
+        await widget.store.deleteSlotPhotoFromDir(widget.photoDir, slotId);
         _proj.photoMeta.remove(slotId);
       }
-      try {
-        PaintingBinding.instance.imageCache.clear();
-        PaintingBinding.instance.imageCache.clearLiveImages();
-      } catch (_) {}
-      widget.store.incrementPhotoVersion();
       _notifyChange();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2039,14 +2171,8 @@ class _RehabDayScreenState extends State<RehabDayScreen>
             label: '${hariNama[widget.dayIndex]} • $label',
             onTakeCamera: () => _showPhotoSourceOptions(idx),
             onDelete: () {
-              try {
-                FileImage(file).evict();
-                PaintingBinding.instance.imageCache.clear();
-                PaintingBinding.instance.imageCache.clearLiveImages();
-              } catch (_) {}
-              if (file.existsSync()) file.deleteSync();
+              unawaited(widget.store.deleteSlotPhotoFromDir(widget.photoDir, slotId));
               _proj.photoMeta.remove(slotId);
-              widget.store.incrementPhotoVersion();
               _notifyChange();
             },
           ),
@@ -2120,16 +2246,10 @@ class _RehabDayScreenState extends State<RehabDayScreen>
                                       tooltip: 'Hapus',
                                       icon: const Icon(Icons.delete, size: 16, color: Colors.white),
                                       onPressed: () {
-                                        try {
-                                          FileImage(file).evict();
-                                          PaintingBinding.instance.imageCache.clear();
-                                          PaintingBinding.instance.imageCache.clearLiveImages();
-                                        } catch (_) {}
-                                        if (file.existsSync()) file.deleteSync();
+                                        unawaited(widget.store.deleteSlotPhotoFromDir(
+                                            widget.photoDir, slotId));
                                         _proj.photoMeta.remove(slotId);
-                                        widget.store.incrementPhotoVersion();
-                                        widget.onChanged(_proj);
-                                        setState(() {});
+                                        _notifyChange();
                                       },
                                     ),
                                   ),
@@ -2290,7 +2410,7 @@ class _RehabProgressScreenState extends State<_RehabProgressScreen> {
   void _deleteSection(RehabSection sec) {
     _proj.sections.remove(sec);
     widget.onChanged(_proj);
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   Future<void> _addOrEditItem(
@@ -2985,12 +3105,45 @@ class RehabProgressStagesScreen extends StatefulWidget {
 class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
   late RehabProject _proj;
   int _selectedStageIndex = 0;
+  bool _viewByTitik = true;
+  int _lastRev = -1;
+
+  void _syncStagesFromStore() {
+    _lastRev = widget.store.historyRevision;
+    if (widget.customProgramId != null) {
+      final idx = widget.store.customPrograms
+          .indexWhere((e) => e.id == widget.customProgramId);
+      if (idx >= 0 && widget.store.customPrograms[idx].rehabilitasiData != null) {
+        _proj = RehabProject.fromJson(
+          widget.store.customPrograms[idx].rehabilitasiData!,
+        );
+        return;
+      }
+    }
+    _proj = widget.store.rehabProject;
+  }
+
+  void _onStoreChanged() {
+    if (!mounted) return;
+    if (widget.store.historyRevision != _lastRev) {
+      _syncStagesFromStore();
+    }
+    setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
     _proj = widget.project;
+    _lastRev = widget.store.historyRevision;
     _ensureStagesInitialized();
+    widget.store.addListener(_onStoreChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_onStoreChanged);
+    super.dispose();
   }
 
   void _ensureStagesInitialized() {
@@ -3041,7 +3194,7 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
       widget.store.rehabChanged(forceCheckpoint: true);
     }
     widget.onChanged(_proj);
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   // ================= CRUD TAHAPAN PROGRES FISIK =================
@@ -3237,14 +3390,8 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
       // Hapus file foto terkait tahapan ini
       for (var s = 0; s < stage.photoLabels.length; s++) {
         final slotId = 'rehab_${stage.percentage}pct_${s + 1}';
-        final f1 = File('${widget.photoDir.path}/$slotId.jpg');
-        final f2 = File('${widget.photoDir.path}/${slotId}_raw.jpg');
-        final f3 = File('${widget.photoDir.path}/${slotId}_hd.jpg');
-        try {
-          if (f1.existsSync()) f1.deleteSync();
-          if (f2.existsSync()) f2.deleteSync();
-          if (f3.existsSync()) f3.deleteSync();
-        } catch (_) {}
+        await widget.store.deleteSlotPhotoFromDir(widget.photoDir, slotId);
+        _proj.photoMeta.remove(slotId);
       }
       _proj.progressStages.removeAt(stageIndex);
       if (_selectedStageIndex >= _proj.progressStages.length) {
@@ -3368,11 +3515,12 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
 
   // ================= PILIH KAMERA ATAU GALERI =================
 
-  Future<void> _choosePhotoSource(int index) async {
+  Future<void> _choosePhotoSource(int index, {int? overridePercentage}) async {
+    final pct = overridePercentage ?? _currentStage.percentage;
     final stage = _currentStage;
     final label = index < stage.photoLabels.length
         ? stage.photoLabels[index]
-        : 'Foto ${index + 1}';
+        : 'Titik ${index + 1} ($pct%)';
 
     await showModalBottomSheet(
       context: context,
@@ -3401,7 +3549,7 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Pilih Cara Pengambilan Foto (${stage.percentage}%)',
+                          'Pilih Cara Pengambilan Foto ($pct%)',
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                         ),
                         Text(
@@ -3435,7 +3583,7 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
                 ),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _takePhotoFromCamera(index, withGps: true);
+                  _takePhotoFromCamera(index, withGps: true, overridePercentage: pct);
                 },
               ),
               const Divider(height: 1, indent: 56),
@@ -3456,7 +3604,7 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
                 ),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _takePhotoFromCamera(index, withGps: false);
+                  _takePhotoFromCamera(index, withGps: false, overridePercentage: pct);
                 },
               ),
               const Divider(height: 1, indent: 56),
@@ -3477,7 +3625,7 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
                 ),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _pickPhotoFromGallery(index);
+                  _pickPhotoFromGallery(index, overridePercentage: pct);
                 },
               ),
             ],
@@ -3487,11 +3635,11 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
     );
   }
 
-  Future<void> _takePhotoFromCamera(int index, {bool withGps = true}) async {
-    final stage = _currentStage;
-    final slotId = 'rehab_${stage.percentage}pct_${index + 1}';
-    final label = index < stage.photoLabels.length
-        ? stage.photoLabels[index]
+  Future<void> _takePhotoFromCamera(int index, {bool withGps = true, int? overridePercentage}) async {
+    final pct = overridePercentage ?? _currentStage.percentage;
+    final slotId = 'rehab_${pct}pct_${index + 1}';
+    final label = index < _currentStage.photoLabels.length
+        ? _currentStage.photoLabels[index]
         : 'Foto ${index + 1}';
     final slot = Slot(
       slotId,
@@ -3506,7 +3654,7 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
         builder: (_) => CameraScreen(
           slot: slot,
           enableGps: withGps,
-          projectTitle: '${_proj.namaPekerjaan} - Progres ${stage.percentage}%',
+          projectTitle: '${_proj.namaPekerjaan} - Progres $pct%',
           onCustomSave: (rawBytes, wm, crop) async {
             await widget.store.saveSlotPhotoToDir(
               widget.photoDir,
@@ -3516,6 +3664,17 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
               wm: wm,
               crop: crop,
             );
+            _proj.photoMeta[slotId] = wm != null
+                ? PhotoMeta(
+                    hasGps: true,
+                    lat: wm.lat,
+                    lng: wm.lng,
+                    accuracy: wm.accuracy,
+                    address: wm.address,
+                    time: wm.time,
+                  )
+                : PhotoMeta(hasGps: false, time: DateTime.now());
+            _saveProject();
           },
         ),
       ),
@@ -3523,11 +3682,11 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _pickPhotoFromGallery(int index) async {
-    final stage = _currentStage;
-    final slotId = 'rehab_${stage.percentage}pct_${index + 1}';
-    final label = index < stage.photoLabels.length
-        ? stage.photoLabels[index]
+  Future<void> _pickPhotoFromGallery(int index, {int? overridePercentage}) async {
+    final pct = overridePercentage ?? _currentStage.percentage;
+    final slotId = 'rehab_${pct}pct_${index + 1}';
+    final label = index < _currentStage.photoLabels.length
+        ? _currentStage.photoLabels[index]
         : 'Foto ${index + 1}';
 
     try {
@@ -3556,8 +3715,12 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
         16.0 / 9.0,
         crop: crop,
       );
+      _proj.photoMeta[slotId] = PhotoMeta(
+        hasGps: false,
+        time: DateTime.now(),
+      );
+      _saveProject();
       if (mounted) {
-        setState(() {});
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Foto dari galeri berhasil disimpan.'),
@@ -3575,22 +3738,12 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
     }
   }
 
-  void _deletePhoto(int index) {
-    final stage = _currentStage;
-    final slotId = 'rehab_${stage.percentage}pct_${index + 1}';
-    final files = [
-      File('${widget.photoDir.path}/$slotId.jpg'),
-      File('${widget.photoDir.path}/${slotId}_raw.jpg'),
-      File('${widget.photoDir.path}/${slotId}_hd.jpg'),
-    ];
-    for (final f in files) {
-      if (f.existsSync()) {
-        try {
-          f.deleteSync();
-        } catch (_) {}
-      }
-    }
-    setState(() {});
+  void _deletePhoto(int index, {int? overridePercentage}) {
+    final pct = overridePercentage ?? _currentStage.percentage;
+    final slotId = 'rehab_${pct}pct_${index + 1}';
+    unawaited(widget.store.deleteSlotPhotoFromDir(widget.photoDir, slotId));
+    _proj.photoMeta.remove(slotId);
+    _saveProject();
   }
 
   // ================= PRATINJAU FULLSCREEN (ZOOM IN/OUT) =================
@@ -3732,28 +3885,113 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
       ),
       body: Column(
         children: [
-          // BAR TAHAPAN PROGRES FISIK (CRUD)
+          // Switcher Tampilan: Per Titik (0% • 50% • 100%) vs Per Tahap
           Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            color: const Color(0xFF041E42),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => setState(() => _viewByTitik = true),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      decoration: BoxDecoration(
+                        color: _viewByTitik
+                            ? Colors.white
+                            : Colors.white.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      alignment: Alignment.center,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.view_column_rounded,
+                            size: 16,
+                            color: _viewByTitik ? Colors.black87 : Colors.white,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Per Titik (0% • 50% • 100%)',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: _viewByTitik ? Colors.black87 : Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: InkWell(
+                    onTap: () => setState(() => _viewByTitik = false),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      decoration: BoxDecoration(
+                        color: !_viewByTitik
+                            ? Colors.white
+                            : Colors.white.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      alignment: Alignment.center,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.tab_rounded,
+                            size: 16,
+                            color: !_viewByTitik ? Colors.black87 : Colors.white,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Per Tahap',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: !_viewByTitik ? Colors.black87 : Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          if (_viewByTitik)
+            Expanded(child: _buildTitikListView())
+          else ...[
+            // BAR TAHAPAN PROGRES FISIK (CRUD)
+            Container(
             padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
             color: const Color(0xFF062C65),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'Pilih Tahapan Progres Fisik:',
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    const Expanded(
+                      child: Text(
+                        'Pilih Tahapan Progres Fisik:',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
                     ),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
                         visualDensity: VisualDensity.compact,
+                        backgroundColor: Colors.lightBlueAccent.withValues(alpha: 0.2),
                         foregroundColor: Colors.lightBlueAccent,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       ),
                       onPressed: _addStageDialog,
                       icon: const Icon(Icons.add, size: 16),
-                      label: const Text('+ Tahap Baru', style: TextStyle(fontSize: 12)),
+                      label: const Text('Tambah Tahap', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                     ),
                   ],
                 ),
@@ -4008,6 +4246,7 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
             ),
           ),
         ],
+      ],
       ),
       bottomNavigationBar: SafeArea(
         child: Container(
@@ -4108,6 +4347,356 @@ class _RehabProgressStagesScreenState extends State<RehabProgressStagesScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  int _calculateTotalTitik() {
+    var count = math.max(
+      _proj.photoLabels0.length,
+      math.max(_proj.photoLabels50.length, _proj.photoLabels100.length),
+    );
+    if (_proj.progressStages.isNotEmpty) {
+      for (final st in _proj.progressStages) {
+        count = math.max(count, st.photoLabels.length);
+      }
+    }
+    return math.max(count, 6);
+  }
+
+  String _getTitikLabel(int t) {
+    if (t < _proj.photoLabels0.length && _proj.photoLabels0[t].isNotEmpty) {
+      return _proj.photoLabels0[t].replaceAll(RegExp(r'\s*\(\s*0%\s*\)'), '');
+    }
+    if (t < _proj.photoLabels50.length && _proj.photoLabels50[t].isNotEmpty) {
+      return _proj.photoLabels50[t].replaceAll(RegExp(r'\s*\(\s*50%\s*\)'), '');
+    }
+    if (t < _proj.photoLabels100.length && _proj.photoLabels100[t].isNotEmpty) {
+      return _proj.photoLabels100[t].replaceAll(RegExp(r'\s*\(\s*100%\s*\)'), '');
+    }
+    return 'Kondisi Titik ${t + 1}';
+  }
+
+  Future<void> _editTitikLabel(int t) async {
+    final current = _getTitikLabel(t);
+    final ctrl = TextEditingController(text: current);
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Ubah Keterangan Titik ${t + 1}'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Keterangan Titik',
+            hintText: 'Contoh: Tampak Depan Kontainer',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Simpan')),
+        ],
+      ),
+    );
+    if (res != null && res.isNotEmpty) {
+      while (_proj.photoLabels0.length <= t) { _proj.photoLabels0.add(''); }
+      while (_proj.photoLabels50.length <= t) { _proj.photoLabels50.add(''); }
+      while (_proj.photoLabels100.length <= t) { _proj.photoLabels100.add(''); }
+      _proj.photoLabels0[t] = '$res (0%)';
+      _proj.photoLabels50[t] = '$res (50%)';
+      _proj.photoLabels100[t] = '$res (100%)';
+      for (final st in _proj.progressStages) {
+        while (st.photoLabels.length <= t) { st.photoLabels.add(''); }
+        st.photoLabels[t] = '$res (${st.percentage}%)';
+      }
+      _saveProject();
+    }
+  }
+
+  void _addNewTitik() {
+    final t = _calculateTotalTitik();
+    final newLabel = 'Kondisi Titik ${t + 1}';
+    _proj.photoLabels0.add('$newLabel (0%)');
+    _proj.photoLabels50.add('$newLabel (50%)');
+    _proj.photoLabels100.add('$newLabel (100%)');
+    for (final st in _proj.progressStages) {
+      st.photoLabels.add('$newLabel (${st.percentage}%)');
+    }
+    _saveProject();
+  }
+
+  void _deleteTitik(int t) {
+    if (_calculateTotalTitik() <= 1) return;
+    _deletePhoto(t, overridePercentage: 0);
+    _deletePhoto(t, overridePercentage: 50);
+    _deletePhoto(t, overridePercentage: 100);
+
+    if (t < _proj.photoLabels0.length) _proj.photoLabels0.removeAt(t);
+    if (t < _proj.photoLabels50.length) _proj.photoLabels50.removeAt(t);
+    if (t < _proj.photoLabels100.length) _proj.photoLabels100.removeAt(t);
+    for (final st in _proj.progressStages) {
+      if (t < st.photoLabels.length) st.photoLabels.removeAt(t);
+    }
+    _saveProject();
+  }
+
+  Widget _buildTitikListView() {
+    final totalTitik = _calculateTotalTitik();
+
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          color: const Color(0xFF062C65),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Total $totalTitik Ruangan / Titik (0% • 50% • 100%)',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12.5,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.blueAccent,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: _addNewTitik,
+                icon: const Icon(Icons.add, size: 16, color: Colors.white),
+                label: const Text(
+                  'Tambah Ruangan / Titik',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 80),
+            itemCount: totalTitik,
+            itemBuilder: (context, t) {
+              final label = _getTitikLabel(t);
+              return Card(
+                elevation: 2,
+                margin: const EdgeInsets.only(bottom: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: Colors.grey.shade300),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Header Titik
+                      Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 14,
+                            backgroundColor: const Color(0xFF0B3C7D),
+                            child: Text(
+                              '${t + 1}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  label,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: Color(0xFF0B3C7D),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  'Titik ${t + 1} (Kondisi Lapangan)',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.grey.shade600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Ubah Keterangan Titik',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.edit_outlined, size: 18),
+                            onPressed: () => _editTitikLabel(t),
+                          ),
+                          if (totalTitik > 1)
+                            IconButton(
+                              tooltip: 'Hapus Titik',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
+                              onPressed: () => _deleteTitik(t),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      // 3 Kolom Sejajar: 0% | 50% | 100%
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: _buildTitikSlotBox(
+                              titikIndex: t,
+                              percentage: 0,
+                              stageTag: '0% Awal',
+                              themeColor: Colors.blue.shade700,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _buildTitikSlotBox(
+                              titikIndex: t,
+                              percentage: 50,
+                              stageTag: '50% Berjalan',
+                              themeColor: Colors.orange.shade800,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _buildTitikSlotBox(
+                              titikIndex: t,
+                              percentage: 100,
+                              stageTag: '100% Selesai',
+                              themeColor: Colors.green.shade800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTitikSlotBox({
+    required int titikIndex,
+    required int percentage,
+    required String stageTag,
+    required Color themeColor,
+  }) {
+    final slotId = 'rehab_${percentage}pct_${titikIndex + 1}';
+    final photo = File('${widget.photoDir.path}/$slotId.jpg');
+    final hasPhoto = photo.existsSync();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+          decoration: BoxDecoration(
+            color: themeColor.withValues(alpha: 0.12),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+            border: Border.all(color: themeColor.withValues(alpha: 0.4)),
+          ),
+          child: Text(
+            stageTag,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.bold,
+              color: themeColor,
+            ),
+          ),
+        ),
+        InkWell(
+          onTap: () => _choosePhotoSource(titikIndex, overridePercentage: percentage),
+          borderRadius: const BorderRadius.vertical(bottom: Radius.circular(8)),
+          child: Container(
+            height: 110,
+            decoration: BoxDecoration(
+              color: Colors.grey.shade100,
+              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(8)),
+              border: Border.all(color: Colors.grey.shade300),
+            ),
+            child: hasPhoto
+                ? Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRRect(
+                        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(8)),
+                        child: Image.file(
+                          photo,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        child: Container(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                            children: [
+                              GestureDetector(
+                                onTap: () => _previewPhoto(
+                                  photo,
+                                  'Titik ${titikIndex + 1} ($percentage%)',
+                                  titikIndex + 1,
+                                ),
+                                child: const Icon(Icons.zoom_in, size: 16, color: Colors.white),
+                              ),
+                              GestureDetector(
+                                onTap: () => _choosePhotoSource(titikIndex, overridePercentage: percentage),
+                                child: const Icon(Icons.swap_horiz, size: 16, color: Colors.white),
+                              ),
+                              GestureDetector(
+                                onTap: () => _deletePhoto(titikIndex, overridePercentage: percentage),
+                                child: const Icon(Icons.delete, size: 16, color: Colors.redAccent),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.add_a_photo_outlined, size: 24, color: Colors.grey.shade500),
+                      const SizedBox(height: 4),
+                      Text(
+                        '+ Foto',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.grey.shade700,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ],
     );
   }
 }

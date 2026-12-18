@@ -19,6 +19,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscure = true;
   bool _busy = false;
   String? _error;
+  String _progressMsg = '';
 
   @override
   void initState() {
@@ -44,9 +45,16 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _progressMsg = '';
     });
 
-    final res = await widget.store.login(u, p);
+    final res = await widget.store.login(
+      u,
+      p,
+      onProgress: (m) {
+        if (mounted) setState(() => _progressMsg = m);
+      },
+    );
     if (!mounted) return;
     setState(() => _busy = false);
 
@@ -778,13 +786,32 @@ class _LoginScreenState extends State<LoginScreen> {
                               ),
                               onPressed: _busy ? null : _submit,
                               child: _busy
-                                  ? const SizedBox(
-                                      width: 20,
-                                      height: 20,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.2,
-                                        color: Colors.white,
-                                      ),
+                                  ? Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.2,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                        if (_progressMsg.isNotEmpty) ...[
+                                          const SizedBox(width: 10),
+                                          Flexible(
+                                            child: Text(
+                                              _progressMsg,
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                color: Colors.white,
+                                                fontWeight: FontWeight.normal,
+                                              ),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     )
                                   : const Text(
                                       'MASUK SEKARANG',

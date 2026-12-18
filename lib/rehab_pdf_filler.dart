@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -50,10 +51,16 @@ class RehabPdfFiller {
     PdfColor? textColor,
     pw.EdgeInsets pad = const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3),
     int maxLines = 4,
+    double? height,
+    double? minHeight,
   }) {
     return pw.Container(
       color: bg,
       padding: pad,
+      height: height,
+      constraints: minHeight != null
+          ? pw.BoxConstraints(minHeight: minHeight)
+          : null,
       alignment: align,
       child: pw.Text(
         _safe(text),
@@ -123,7 +130,7 @@ class RehabPdfFiller {
                 border: pw.Border.all(color: PdfColor.fromHex('#1E3A5F'), width: 1.2),
               ),
               child: pw.Text(
-                'MINGGU KE - ${p.minggu}',
+                'MINGGU KE - ${p.minggu} (BULAN KE - ${p.bulan})',
                 style: pw.TextStyle(font: bold, fontSize: 13, color: PdfColor.fromHex('#1E3A5F')),
               ),
             ),
@@ -890,8 +897,8 @@ class RehabPdfFiller {
     final day = p.days[dayIdx];
     final dt = p.dateOf(dayIdx);
     final hdrBg = PdfColor.fromHex('#D9E1F2');
-    final maxMat = day.materials.length > 7 ? day.materials.length : 7;
-    final maxAct = day.activities.length > 7 ? day.activities.length : 7;
+    const dailyHeaderHeight = 20.0;
+    const dailyRowHeight = 18.0;
 
     pw.Widget infoRow(String k, String v) => pw.Padding(
           padding: const pw.EdgeInsets.symmetric(vertical: 1.0),
@@ -935,7 +942,7 @@ class RehabPdfFiller {
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
                     infoRow('HARI, TANGGAL', '${hariNama[dayIdx]}, ${_fmtDateId(dt)}'),
-                    infoRow('MINGGU KE', '${p.minggu} (Minggu ke-${p.minggu})'),
+                    infoRow('MINGGU / BULAN', 'Minggu ke-${p.minggu} (Bulan ke-${p.bulan})'),
                     infoRow('NAMA PEKERJAAN', p.namaPekerjaan),
                     infoRow('LOKASI', p.lokasi),
                     infoRow('TAHUN', p.tahun),
@@ -1045,7 +1052,7 @@ class RehabPdfFiller {
               ),
                 pw.SizedBox(width: 5),
 
-                // Kolom 2: Bahan Diterima / Ditolak
+                // Kolom 2: Bahan Diterima / Ditolak (Maksimal 10 Baris Rapi & Seragam)
                 pw.Expanded(
                   flex: 30,
                   child: pw.Table(
@@ -1057,16 +1064,18 @@ class RehabPdfFiller {
                     },
                     children: [
                       pw.TableRow(children: [
-                        _cell('BAHAN YANG DIGUNAKAN', font: bold, size: 7, bg: hdrBg),
-                        _cell('DITERIMA', font: bold, size: 6.2, bg: hdrBg, align: pw.Alignment.center, pad: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 3)),
-                        _cell('DITOLAK', font: bold, size: 6.2, bg: hdrBg, align: pw.Alignment.center, pad: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 3)),
+                        _cell('BAHAN YANG DIGUNAKAN', font: bold, size: 7, bg: hdrBg, height: dailyHeaderHeight),
+                        _cell('DITERIMA', font: bold, size: 6.2, bg: hdrBg, align: pw.Alignment.center, height: dailyHeaderHeight, pad: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 2)),
+                        _cell('DITOLAK', font: bold, size: 6.2, bg: hdrBg, align: pw.Alignment.center, height: dailyHeaderHeight, pad: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 2)),
                       ]),
-                      for (var r = 0; r < maxMat; r++)
+                      for (var r = 0; r < maxRehabDailyRows; r++)
                         pw.TableRow(children: [
                           _cell(
                             r < day.materials.length ? day.materials[r].jenis : '',
                             font: regular,
                             size: 6.5,
+                            height: dailyRowHeight,
+                            pad: const pw.EdgeInsets.symmetric(horizontal: 3, vertical: 2),
                           ),
                           _cell(
                             r < day.materials.length
@@ -1075,12 +1084,16 @@ class RehabPdfFiller {
                             font: regular,
                             size: 6.5,
                             align: pw.Alignment.center,
+                            height: dailyRowHeight,
+                            pad: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 2),
                           ),
                           _cell(
                             r < day.materials.length ? (day.materials[r].ditolak.isEmpty ? '-' : day.materials[r].ditolak) : '',
                             font: regular,
                             size: 6.5,
                             align: pw.Alignment.center,
+                            height: dailyRowHeight,
+                            pad: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 2),
                           ),
                         ]),
                     ],
@@ -1088,25 +1101,31 @@ class RehabPdfFiller {
                 ),
                 pw.SizedBox(width: 5),
 
-                // Kolom 3: Alat
+                // Kolom 3: Alat (Maksimal 10 Baris Rapi & Seragam)
                 pw.Expanded(
                   flex: 18,
                   child: pw.Table(
                     border: pw.TableBorder.all(color: PdfColors.black, width: 0.4),
                     children: [
                       pw.TableRow(children: [
-                        _cell('ALAT YANG DIGUNAKAN', font: bold, size: 7, bg: hdrBg),
+                        _cell('ALAT YANG DIGUNAKAN', font: bold, size: 7, bg: hdrBg, height: dailyHeaderHeight),
                       ]),
-                      for (final t in day.tools)
+                      for (var i = 0; i < maxRehabDailyRows; i++)
                         pw.TableRow(children: [
-                          _cell(t, font: regular, size: 6.5),
+                          _cell(
+                            i < day.tools.length ? day.tools[i] : '',
+                            font: regular,
+                            size: 6.5,
+                            height: dailyRowHeight,
+                            pad: const pw.EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+                          ),
                         ]),
                     ],
                   ),
                 ),
                 pw.SizedBox(width: 5),
 
-                // Kolom 4: Uraian Kegiatan
+                // Kolom 4: Uraian Kegiatan (Maksimal 10 Baris Rapi & Seragam)
                 pw.Expanded(
                   flex: 30,
                   child: pw.Table(
@@ -1117,17 +1136,26 @@ class RehabPdfFiller {
                     },
                     children: [
                       pw.TableRow(children: [
-                        _cell('NO', font: bold, size: 6.5, bg: hdrBg, align: pw.Alignment.center, pad: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 3)),
-                        _cell('URAIAN KEGIATAN PEKERJAAN', font: bold, size: 7, bg: hdrBg),
+                        _cell('NO', font: bold, size: 6.5, bg: hdrBg, align: pw.Alignment.center, height: dailyHeaderHeight, pad: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 2)),
+                        _cell('URAIAN KEGIATAN PEKERJAAN', font: bold, size: 7, bg: hdrBg, height: dailyHeaderHeight),
                       ]),
-                      for (var a = 0; a < maxAct; a++)
+                      for (var a = 0; a < maxRehabDailyRows; a++)
                         pw.TableRow(children: [
-                          _cell('${a + 1}', font: regular, size: 6.5, align: pw.Alignment.center),
+                          _cell(
+                            a < day.activities.length ? '${a + 1}' : '',
+                            font: regular,
+                            size: 6.5,
+                            align: pw.Alignment.center,
+                            height: dailyRowHeight,
+                            pad: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                          ),
                           _cell(
                             a < day.activities.length ? day.activities[a] : '',
                             font: regular,
                             size: 6.5,
                             maxLines: 2,
+                            height: dailyRowHeight,
+                            pad: const pw.EdgeInsets.symmetric(horizontal: 3, vertical: 2),
                           ),
                         ]),
                     ],
@@ -1223,7 +1251,6 @@ class RehabPdfFiller {
       );
     }
 
-    final dt = p.dateOf(dayIdx);
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.stretch,
       children: [
@@ -1254,7 +1281,7 @@ class RehabPdfFiller {
                 children: [
                   pw.SizedBox(width: 90, child: pw.Text('LOKASI', style: pw.TextStyle(font: bold, fontSize: 7.5))),
                   pw.Text(' :  ', style: pw.TextStyle(font: bold, fontSize: 7.5)),
-                  pw.Expanded(child: pw.Text(_safe('${p.lokasi} | ${hariNama[dayIdx]}, ${_fmtDateId(dt)}'), style: pw.TextStyle(font: regular, fontSize: 7.5))),
+                  pw.Expanded(child: pw.Text(_safe(p.lokasi), style: pw.TextStyle(font: regular, fontSize: 7.5))),
                 ],
               ),
               pw.SizedBox(height: 2),
@@ -1404,7 +1431,6 @@ class RehabPdfFiller {
     final bold = pw.Font.timesBold();
 
     final dayIdx = (singleDayIndex ?? 0).clamp(0, 6);
-    final dt = p.dateOf(dayIdx);
 
     final stageStage = p.progressStages.cast<RehabProgressStage?>().firstWhere(
       (st) => st != null && st.percentage == stagePct,
@@ -1493,7 +1519,7 @@ class RehabPdfFiller {
                             children: [
                               pw.SizedBox(width: 90, child: pw.Text('LOKASI', style: pw.TextStyle(font: bold, fontSize: 7.5))),
                               pw.Text(' :  ', style: pw.TextStyle(font: bold, fontSize: 7.5)),
-                              pw.Expanded(child: pw.Text('${_safe(p.lokasi)} | ${hariNama[dayIdx]}, ${_fmtDateId(dt)}', style: pw.TextStyle(font: regular, fontSize: 7.5))),
+                              pw.Expanded(child: pw.Text(_safe(p.lokasi), style: pw.TextStyle(font: regular, fontSize: 7.5))),
                             ],
                           ),
                           pw.SizedBox(height: 2),
@@ -1575,9 +1601,20 @@ class RehabPdfFiller {
     ];
 
     final photoPaths = <String, String>{};
-    // 1. Kumpulkan slot khusus tahapan progres: rehab_0pct_1..6, rehab_50pct_1..6, rehab_100pct_1..6
+    // 1. Kumpulkan slot khusus tahapan progres: rehab_0pct_*, rehab_50pct_*, rehab_100pct_*
     for (final st in stages) {
-      for (var s = 0; s < 6; s++) {
+      final percentage = int.parse(st.pct.replaceAll('%', ''));
+      final configuredStage =
+          p.progressStages.where((item) => item.percentage == percentage);
+      final stageLabels = configuredStage.isNotEmpty
+          ? configuredStage.first.photoLabels
+          : percentage == 0
+              ? p.photoLabels0
+              : percentage == 50
+                  ? p.photoLabels50
+                  : p.photoLabels100;
+      final slotCount = math.max(stageLabels.length, 6);
+      for (var s = 0; s < slotCount; s++) {
         final slotId = 'rehab_${st.prefix}_${s + 1}';
         final f = File('$photoDir/$slotId.jpg');
         if (f.existsSync()) {
@@ -1585,15 +1622,13 @@ class RehabPdfFiller {
         }
       }
     }
-    // 2. Fallback jika slot khusus belum ada: ambil slot harian
-    for (var i = 0; i < 7 && i < p.days.length; i++) {
-      if (singleDayIndex != null && i != singleDayIndex) continue;
-      for (var s = 0; s < 6; s++) {
-        final slotId = 'rehab_H${i + 1}_${s + 1}';
-        final path = '$photoDir/$slotId.jpg';
-        if (File(path).existsSync()) {
-          photoPaths[slotId] = path;
-        }
+    final dayIdx = (singleDayIndex ?? 0).clamp(0, 6);
+    // 2. Fallback jika slot khusus belum ada: ambil slot harian hari yang dipilih saja
+    for (var s = 0; s < 12; s++) {
+      final slotId = 'rehab_H${dayIdx + 1}_${s + 1}';
+      final path = '$photoDir/$slotId.jpg';
+      if (File(path).existsSync()) {
+        photoPaths[slotId] = path;
       }
     }
 
@@ -1614,98 +1649,204 @@ class RehabPdfFiller {
         );
 
         const pageMargin = 20.0;
-        const gap = 10.0;
-        final cardW = (PdfPageFormat.a4.width - (pageMargin * 2) - gap) / 2;
-        final cardH = cardW / 1.6;
+        final usableW = PdfPageFormat.a4.landscape.width - (pageMargin * 2);
+        final colW = usableW / 3;
+        const photoH = 195.0;
 
-        final dayIdx = singleDayIndex ?? 0;
-        final dt = p.dateOf(dayIdx);
+        // Hitung total titik dokumentasi (minimal 6 titik)
+        var totalTitik = math.max(
+          p.photoLabels0.length,
+          math.max(p.photoLabels50.length, p.photoLabels100.length),
+        );
+        if (p.progressStages.isNotEmpty) {
+          for (final st in p.progressStages) {
+            totalTitik = math.max(totalTitik, st.photoLabels.length);
+          }
+        }
+        totalTitik = math.max(totalTitik, 6);
 
-        for (final stage in stages) {
+        final totalPages = (totalTitik / 2).ceil();
+
+        for (var pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+          final t1 = pageIdx * 2;
+          final t2 = pageIdx * 2 + 1;
+
           doc.addPage(
             pw.Page(
-              pageFormat: PdfPageFormat.a4,
+              pageFormat: PdfPageFormat.a4.landscape,
               margin: const pw.EdgeInsets.all(pageMargin),
               build: (_) {
-                final stagePhotos = <({String label, Uint8List? bytes})>[];
-                // Prioritaskan foto spesifik tahapan progres: rehab_0pct_1..6 dst
-                for (var sIdx = 0; sIdx < 6; sIdx++) {
-                  final specificSlotId = 'rehab_${stage.prefix}_${sIdx + 1}';
-                  var b = packed.photos[specificSlotId];
-                  if (b == null) {
-                    final fallbackSlotId = 'rehab_H${dayIdx + 1}_${sIdx + 1}';
-                    b = packed.photos[fallbackSlotId];
-                  }
-                  stagePhotos.add((
-                    label: sIdx < p.photoLabels.length && p.photoLabels[sIdx].isNotEmpty
-                        ? p.photoLabels[sIdx]
-                        : 'Dokumentasi Foto ${sIdx + 1} (${stage.pct})',
-                    bytes: b,
-                  ));
-                }
-
                 return pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                   children: [
+                    // Header Dokumen
                     pw.Text(
-                      'DOKUMENTASI PEKERJAAN',
+                      'DOKUMENTASI PEKERJAAN 0% 50% 100%',
                       textAlign: pw.TextAlign.center,
-                      style: pw.TextStyle(font: bold, fontSize: 11),
+                      style: pw.TextStyle(font: bold, fontSize: 13),
                     ),
                     pw.SizedBox(height: 6),
+
+                    // Tabel Rincian Data Proyek
                     pw.Container(
                       padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: pw.BoxDecoration(
-                        border: pw.Border.all(color: PdfColors.black, width: 0.5),
+                        border: pw.Border.all(color: PdfColors.black, width: 0.6),
                         color: PdfColor.fromHex('#F9FAFB'),
                       ),
-                      child: pw.Column(
+                      child: pw.Row(
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
-                          pw.Row(
-                            children: [
-                              pw.SizedBox(width: 90, child: pw.Text('KEGIATAN', style: pw.TextStyle(font: bold, fontSize: 7.5))),
-                              pw.Text(' :  ', style: pw.TextStyle(font: bold, fontSize: 7.5)),
-                              pw.Expanded(child: pw.Text(_safe(p.kegiatanDokumentasi), style: pw.TextStyle(font: regular, fontSize: 7.5))),
-                            ],
+                          pw.Expanded(
+                            flex: 5,
+                            child: pw.Column(
+                              crossAxisAlignment: pw.CrossAxisAlignment.start,
+                              children: [
+                                _buildInfoRow('PEKERJAAN', p.namaPekerjaan.isNotEmpty ? p.namaPekerjaan : p.kegiatanDokumentasi, regular, bold),
+                                pw.SizedBox(height: 2),
+                                _buildInfoRow('LOKASI', p.lokasi, regular, bold),
+                                pw.SizedBox(height: 2),
+                                _buildInfoRow('TAHUN', p.tahun, regular, bold),
+                              ],
+                            ),
                           ),
-                          pw.SizedBox(height: 2),
-                          pw.Row(
-                            children: [
-                              pw.SizedBox(width: 90, child: pw.Text('LOKASI', style: pw.TextStyle(font: bold, fontSize: 7.5))),
-                              pw.Text(' :  ', style: pw.TextStyle(font: bold, fontSize: 7.5)),
-                              pw.Expanded(child: pw.Text(_safe('${p.lokasi} | ${hariNama[dayIdx]}, ${_fmtDateId(dt)}'), style: pw.TextStyle(font: regular, fontSize: 7.5))),
-                            ],
-                          ),
-                          pw.SizedBox(height: 2),
-                          pw.Row(
-                            children: [
-                              pw.SizedBox(width: 90, child: pw.Text('PROGRES (%)', style: pw.TextStyle(font: bold, fontSize: 7.5))),
-                              pw.Text(' :  ', style: pw.TextStyle(font: bold, fontSize: 7.5)),
-                              pw.Expanded(child: pw.Text(stage.pct, style: pw.TextStyle(font: bold, fontSize: 7.5))),
-                            ],
+                          pw.SizedBox(width: 14),
+                          pw.Expanded(
+                            flex: 5,
+                            child: pw.Column(
+                              crossAxisAlignment: pw.CrossAxisAlignment.start,
+                              children: [
+                                _buildInfoRow('KONTRAKTOR PELAKSANA', p.kontraktorPelaksana, regular, bold),
+                                pw.SizedBox(height: 2),
+                                _buildInfoRow('KONSULTAN PENGAWAS', p.konsultanPengawas, regular, bold),
+                              ],
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    pw.SizedBox(height: 10),
-                    for (var r = 0; r < 6; r += 2)
-                      pw.Padding(
-                        padding: const pw.EdgeInsets.only(bottom: 8),
-                        child: pw.Row(
-                          children: [
-                            pw.SizedBox(
-                              width: cardW,
-                              child: _buildProgressSlotCard(stagePhotos[r].label, stagePhotos[r].bytes, cardW, cardH, regular, bold),
-                            ),
-                            pw.SizedBox(width: gap),
-                            pw.SizedBox(
-                              width: cardW,
-                              child: _buildProgressSlotCard(stagePhotos[r + 1].label, stagePhotos[r + 1].bytes, cardW, cardH, regular, bold),
-                            ),
-                          ],
+                    pw.SizedBox(height: 6),
+
+                    // Header 3 Kolom Perbandingan
+                    pw.Row(
+                      children: [
+                        pw.Container(
+                          width: colW,
+                          padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                          decoration: pw.BoxDecoration(
+                            color: PdfColor.fromHex('#D9E1F2'),
+                            border: pw.Border.all(color: PdfColors.black, width: 0.6),
+                          ),
+                          child: pw.Text(
+                            'DOKUMENTASI 0%',
+                            textAlign: pw.TextAlign.center,
+                            style: pw.TextStyle(font: bold, fontSize: 9.5),
+                          ),
                         ),
+                        pw.Container(
+                          width: colW,
+                          padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                          decoration: pw.BoxDecoration(
+                            color: PdfColor.fromHex('#D9E1F2'),
+                            border: pw.Border.all(color: PdfColors.black, width: 0.6),
+                          ),
+                          child: pw.Text(
+                            'DOKUMENTASI 50%',
+                            textAlign: pw.TextAlign.center,
+                            style: pw.TextStyle(font: bold, fontSize: 9.5),
+                          ),
+                        ),
+                        pw.Container(
+                          width: colW,
+                          padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                          decoration: pw.BoxDecoration(
+                            color: PdfColor.fromHex('#D9E1F2'),
+                            border: pw.Border.all(color: PdfColors.black, width: 0.6),
+                          ),
+                          child: pw.Text(
+                            'DOKUMENTASI 100%',
+                            textAlign: pw.TextAlign.center,
+                            style: pw.TextStyle(font: bold, fontSize: 9.5),
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    // Baris Titik 1
+                    if (t1 < totalTitik) ...[
+                      pw.Row(
+                        children: [
+                          pw.SizedBox(
+                            width: colW,
+                            child: _buildSideBySidePhotoCard(
+                              packed.photos['rehab_0pct_${t1 + 1}'],
+                              colW,
+                              photoH,
+                              regular,
+                              bold,
+                            ),
+                          ),
+                          pw.SizedBox(
+                            width: colW,
+                            child: _buildSideBySidePhotoCard(
+                              packed.photos['rehab_50pct_${t1 + 1}'],
+                              colW,
+                              photoH,
+                              regular,
+                              bold,
+                            ),
+                          ),
+                          pw.SizedBox(
+                            width: colW,
+                            child: _buildSideBySidePhotoCard(
+                              packed.photos['rehab_100pct_${t1 + 1}'],
+                              colW,
+                              photoH,
+                              regular,
+                              bold,
+                            ),
+                          ),
+                        ],
                       ),
+                    ],
+
+                    // Baris Titik 2
+                    if (t2 < totalTitik) ...[
+                      pw.Row(
+                        children: [
+                          pw.SizedBox(
+                            width: colW,
+                            child: _buildSideBySidePhotoCard(
+                              packed.photos['rehab_0pct_${t2 + 1}'],
+                              colW,
+                              photoH,
+                              regular,
+                              bold,
+                            ),
+                          ),
+                          pw.SizedBox(
+                            width: colW,
+                            child: _buildSideBySidePhotoCard(
+                              packed.photos['rehab_50pct_${t2 + 1}'],
+                              colW,
+                              photoH,
+                              regular,
+                              bold,
+                            ),
+                          ),
+                          pw.SizedBox(
+                            width: colW,
+                            child: _buildSideBySidePhotoCard(
+                              packed.photos['rehab_100pct_${t2 + 1}'],
+                              colW,
+                              photoH,
+                              regular,
+                              bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 );
               },
@@ -1716,6 +1857,55 @@ class RehabPdfFiller {
         final docBytes = await doc.save();
         return (docBytes: docBytes, photoBytesUsed: packed.totalBytes);
       },
+    );
+  }
+
+  static pw.Widget _buildInfoRow(
+    String label,
+    String value,
+    pw.Font regular,
+    pw.Font bold,
+  ) {
+    return pw.Row(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.SizedBox(
+          width: 130,
+          child: pw.Text(_safe(label), style: pw.TextStyle(font: bold, fontSize: 7.5)),
+        ),
+        pw.Text(' :  ', style: pw.TextStyle(font: bold, fontSize: 7.5)),
+        pw.Expanded(
+          child: pw.Text(_safe(value), style: pw.TextStyle(font: regular, fontSize: 7.5)),
+        ),
+      ],
+    );
+  }
+
+  static pw.Widget _buildSideBySidePhotoCard(
+    Uint8List? photoBytes,
+    double cardW,
+    double cardH,
+    pw.Font regular,
+    pw.Font bold,
+  ) {
+    return pw.Container(
+      width: cardW,
+      height: cardH,
+      decoration: pw.BoxDecoration(
+        border: pw.Border.all(color: PdfColors.black, width: 0.6),
+      ),
+      padding: const pw.EdgeInsets.all(1.5),
+      child: photoBytes != null
+          ? pw.Image(
+              pw.MemoryImage(photoBytes),
+              fit: pw.BoxFit.fill,
+            )
+          : pw.Center(
+              child: pw.Text(
+                '(Belum ada foto)',
+                style: pw.TextStyle(font: regular, fontSize: 8, color: PdfColors.grey500),
+              ),
+            ),
     );
   }
 

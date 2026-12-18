@@ -10,12 +10,19 @@ import 'models.dart';
 /// merge cell, tanda tangan, dan ukuran bingkai foto tetap persis template.
 /// Dijalankan di isolate (lihat Isolate.run di store.dart).
 class XlsxFiller {
-  static String _esc(String s) =>
-      s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  static const _templateToolRows = 7;
+  static const _templateActivityRows = 6;
+
+  static String _esc(String s) => s
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;');
 
   /// Tulis nilai ke satu sel. [value]: null/'' = kosongkan, num = angka, String = teks.
-  static String _setCell(String xml, String ref, Object? value, Map<String, Object> written) {
-    final re = RegExp('<c r="$ref"(?:\\s([^>/]*))?(?:/>|>.*?</c>)', dotAll: true);
+  static String _setCell(
+      String xml, String ref, Object? value, Map<String, Object> written) {
+    final re =
+        RegExp('<c r="$ref"(?:\\s([^>/]*))?(?:/>|>.*?</c>)', dotAll: true);
     final m = re.firstMatch(xml);
     if (m == null) throw StateError('Sel $ref tidak ada di template');
     final rawAttrs = m.group(1) != null ? ' ${m.group(1)!}' : '';
@@ -27,20 +34,32 @@ class XlsxFiller {
     } else if (value == '✓') {
       // Pastikan sel centang menggunakan s="20" (Times New Roman 11pt, thin borders, centered)
       attrs = '${attrs.replaceAll(RegExp(r'\s+s="\d+"'), '')} s="20"';
-      cell = '<c r="$ref"$attrs t="inlineStr"><is><t xml:space="preserve">✓</t></is></c>';
+      cell =
+          '<c r="$ref"$attrs t="inlineStr"><is><t xml:space="preserve">✓</t></is></c>';
       written[ref] = '✓';
     } else if (value is num) {
-      final v = value == value.roundToDouble() ? value.toInt().toString() : value.toString();
+      final v = value == value.roundToDouble()
+          ? value.toInt().toString()
+          : value.toString();
       cell = '<c r="$ref"$attrs><v>$v</v></c>';
       written[ref] = value;
     } else {
-      cell = '<c r="$ref"$attrs t="inlineStr"><is><t xml:space="preserve">${_esc('$value')}</t></is></c>';
+      cell =
+          '<c r="$ref"$attrs t="inlineStr"><is><t xml:space="preserve">${_esc('$value')}</t></is></c>';
       written[ref] = value;
     }
     return xml.replaceRange(m.start, m.end, cell);
   }
 
-  static num? _numOrNull(String s) => num.tryParse(s.trim().replaceAll(',', '.'));
+  static num? _numOrNull(String s) =>
+      num.tryParse(s.trim().replaceAll(',', '.'));
+
+  static String _formatKendala(int i, String note) {
+    final t = note.trim();
+    if (t.isEmpty) return '';
+    if (RegExp(r'^\d+[\.\)]').hasMatch(t)) return t;
+    return '${i + 1}. $t';
+  }
 
   static List<Slot> _resolveActiveSlots(
     List<Slot> baseSlots,
@@ -111,7 +130,8 @@ class XlsxFiller {
       s('B${10 + i}', k?.name);
       s('D${10 + i}', (k == null || k.count == 0) ? null : k.count);
     }
-    for (var i = 0; i < maxTools; i++) {
+    // Keep template tables within their fixed bounds to protect nearby content.
+    for (var i = 0; i < _templateToolRows; i++) {
       final t = i < d.tools.length ? d.tools[i] : '';
       s('F${10 + i}', t);
       s('G${10 + i}', t.isEmpty ? null : '✓');
@@ -131,12 +151,24 @@ class XlsxFiller {
       }
     }
     for (var i = 0; i < 5; i++) {
+      final p1 = i < d.weatherPeriods.length ? d.weatherPeriods[i] : null;
+      final p2 = (i + 5) < d.weatherPeriods.length ? d.weatherPeriods[i + 5] : null;
+      String? label;
+      if (p1 != null && p2 != null) {
+        label = '${p1.start}-${p1.end} / ${p2.start}-${p2.end}';
+      } else if (p1 != null) {
+        label = '${p1.start} - ${p1.end}';
+      }
+      s('L${15 + i}', label);
       for (var j = 0; j < 3; j++) {
-        s('${'MNO'[j]}${15 + i}', d.weather[i] == j ? '✓' : null);
+        final checked = (p1?.condition == j) || (p2?.condition == j);
+        s('${'MNO'[j]}${15 + i}', checked ? '✓' : null);
       }
     }
-    for (var i = 0; i < maxActs; i++) {
+    // Keep the fixed Excel activity rows clear of the signature block.
+    for (var i = 0; i < _templateActivityRows; i++) {
       final a = i < d.acts.length ? d.acts[i] : Activity();
+      s('A${23 + i}', '${i + 1}');
       s('B${23 + i}', a.text);
       s('L${23 + i}', _numOrNull(a.volume) ?? a.volume);
       s('M${23 + i}', a.unit);
@@ -179,13 +211,16 @@ class XlsxFiller {
 
     // Sel rumus (=K4 dst.) -> perbarui nilai cache supaya viewer tanpa kalkulasi ikut benar.
     return xml.replaceAllMapped(
-      RegExp(r'<c r="([A-Z]+\d+)"((?:\s[^>/]*)?)><f>([A-Z]+\d+)</f>(?:<v>.*?</v>)?</c>', dotAll: true),
+      RegExp(
+          r'<c r="([A-Z]+\d+)"((?:\s[^>/]*)?)><f>([A-Z]+\d+)</f>(?:<v>.*?</v>)?</c>',
+          dotAll: true),
       (m) {
         final attrs = m.group(2)!.replaceAll(RegExp(r'\s+t="[^"]*"'), '');
         final f = m.group(3)!;
         final v = w[f];
         if (v == null) return m.group(0)!;
-        if (v is num) return '<c r="${m.group(1)}"$attrs><f>$f</f><v>$v</v></c>';
+        if (v is num)
+          return '<c r="${m.group(1)}"$attrs><f>$f</f><v>$v</v></c>';
         return '<c r="${m.group(1)}"$attrs t="str"><f>$f</f><v>${_esc('$v')}</v></c>';
       },
     );
@@ -226,8 +261,10 @@ class XlsxFiller {
         dwXml = dwXml.replaceFirst(ketuaAnchorRe, ketuaPicAnchor);
 
         if (relsXml != null && !relsXml.contains('rIdSigKetua')) {
-          const relEntry = '<Relationship Id="rIdSigKetua" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/ttd_ketua.jpeg"/>';
-          relsXml = relsXml.replaceFirst('</Relationships>', '$relEntry</Relationships>');
+          const relEntry =
+              '<Relationship Id="rIdSigKetua" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/ttd_ketua.jpeg"/>';
+          relsXml = relsXml.replaceFirst(
+              '</Relationships>', '$relEntry</Relationships>');
         }
         files['xl/media/ttd_ketua.jpeg'] = customFile.readAsBytesSync();
       }
@@ -276,8 +313,10 @@ class XlsxFiller {
   ) {
     final keepSh = sheets[keepIdx] as Map<String, dynamic>;
     final keepName = keepSh['name'] as String; // misal "H1"
-    final keepPath = keepSh['path'] as String; // misal "xl/worksheets/sheet1.xml"
-    final keepTarget = keepPath.replaceFirst('xl/', ''); // "worksheets/sheet1.xml"
+    final keepPath =
+        keepSh['path'] as String; // misal "xl/worksheets/sheet1.xml"
+    final keepTarget =
+        keepPath.replaceFirst('xl/', ''); // "worksheets/sheet1.xml"
 
     // 1. Bersihkan xl/workbook.xml: hanya sisakan <sheet name="keepName" .../>, activeTab="0", dan definedNames yang relevan
     var wb = _utf8(files['xl/workbook.xml']!);
@@ -291,12 +330,15 @@ class XlsxFiller {
       (m) {
         final defNamesXml = m.group(0)!;
         final keepMatch = RegExp(
-          r'<definedName\s[^>]*?>.*?' + RegExp.escape("'$keepName'") + r'.*?</definedName>',
+          r'<definedName\s[^>]*?>.*?' +
+              RegExp.escape("'$keepName'") +
+              r'.*?</definedName>',
           dotAll: true,
         ).firstMatch(defNamesXml);
         if (keepMatch == null) return '';
         var singleDef = keepMatch.group(0)!;
-        singleDef = singleDef.replaceAll(RegExp(r'localSheetId="\d+"'), 'localSheetId="0"');
+        singleDef = singleDef.replaceAll(
+            RegExp(r'localSheetId="\d+"'), 'localSheetId="0"');
         return '<definedNames>$singleDef</definedNames>';
       },
     );
@@ -345,6 +387,106 @@ class XlsxFiller {
     files['[Content_Types].xml'] = _utf8Bytes(ct);
   }
 
+  static void _appendOverflowSheets(
+    Map<String, List<int>> files,
+    Map<int, DayReport> overflowDays,
+  ) {
+    if (overflowDays.isEmpty) return;
+
+    var workbook = _utf8(files['xl/workbook.xml']!);
+    var relationships = _utf8(files['xl/_rels/workbook.xml.rels']!);
+    var contentTypes = _utf8(files['[Content_Types].xml']!);
+    final sheetIds = RegExp(r'sheetId="(\d+)"')
+        .allMatches(workbook)
+        .map((match) => int.parse(match.group(1)!));
+    final relationIds = RegExp(r'Id="rId(\d+)"')
+        .allMatches(relationships)
+        .map((match) => int.parse(match.group(1)!));
+    final sheetNumbers = files.keys
+        .map((name) =>
+            RegExp(r'^xl/worksheets/sheet(\d+)\.xml$').firstMatch(name))
+        .whereType<RegExpMatch>()
+        .map((match) => int.parse(match.group(1)!));
+    var nextSheetId =
+        sheetIds.isEmpty ? 1 : sheetIds.reduce((a, b) => a > b ? a : b) + 1;
+    var nextRelationId = relationIds.isEmpty
+        ? 1
+        : relationIds.reduce((a, b) => a > b ? a : b) + 1;
+    var nextSheetNumber = sheetNumbers.isEmpty
+        ? 1
+        : sheetNumbers.reduce((a, b) => a > b ? a : b) + 1;
+    final sheetEntries = StringBuffer();
+    final relationshipEntries = StringBuffer();
+    final contentTypeEntries = StringBuffer();
+
+    for (final entry in overflowDays.entries) {
+      final overflowTools = entry.value.tools.skip(_templateToolRows).toList();
+      final overflowActs =
+          entry.value.acts.skip(_templateActivityRows).toList();
+      if (overflowTools.isEmpty && overflowActs.isEmpty) {
+        continue;
+      }
+
+      final sheetName = 'Lampiran H${entry.key + 1}';
+      final relationId = 'rId${nextRelationId++}';
+      final fileName = 'sheet${nextSheetNumber++}.xml';
+      sheetEntries.write(
+        '<sheet name="$sheetName" sheetId="${nextSheetId++}" r:id="$relationId"/>',
+      );
+      relationshipEntries.write(
+        '<Relationship Id="$relationId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/$fileName"/>',
+      );
+      contentTypeEntries.write(
+        '<Override PartName="/xl/worksheets/$fileName" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>',
+      );
+
+      String textCell(String ref, String value) =>
+          '<c r="$ref" t="inlineStr"><is><t xml:space="preserve">${_esc(value)}</t></is></c>';
+      final rows = <String>[
+        '<row r="1">${textCell('A1', 'DATA TAMBAHAN H${entry.key + 1}')}</row>',
+        '<row r="3">${textCell('A3', 'Bagian')}${textCell('B3', 'No')}${textCell('C3', 'Uraian')}</row>',
+      ];
+      var row = 4;
+      for (var i = 0; i < overflowTools.length; i++) {
+        rows.add(
+          '<row r="$row">${textCell('A$row', 'Alat')}${textCell('B$row', '${i + 8}')}${textCell('C$row', overflowTools[i])}</row>',
+        );
+        row++;
+      }
+      for (var i = 0; i < overflowActs.length; i++) {
+        rows.add(
+          '<row r="$row">${textCell('A$row', 'Kegiatan')}${textCell('B$row', '${i + 7}')}${textCell('C$row', overflowActs[i].text)}</row>',
+        );
+        row++;
+      }
+      final worksheet = '''
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<dimension ref="A1:C${row - 1}"/>
+<sheetViews><sheetView workbookViewId="0"/></sheetViews>
+<sheetFormatPr defaultRowHeight="18"/>
+<cols><col min="1" max="1" width="18" customWidth="1"/><col min="2" max="2" width="8" customWidth="1"/><col min="3" max="3" width="90" customWidth="1"/></cols>
+<sheetData>${rows.join()}</sheetData>
+</worksheet>
+''';
+      files['xl/worksheets/$fileName'] = _utf8Bytes(worksheet);
+    }
+
+    if (sheetEntries.isEmpty) return;
+    workbook = workbook.replaceFirst('</sheets>', '$sheetEntries</sheets>');
+    relationships = relationships.replaceFirst(
+      '</Relationships>',
+      '$relationshipEntries</Relationships>',
+    );
+    contentTypes = contentTypes.replaceFirst(
+      '</Types>',
+      '$contentTypeEntries</Types>',
+    );
+    files['xl/workbook.xml'] = _utf8Bytes(workbook);
+    files['xl/_rels/workbook.xml.rels'] = _utf8Bytes(relationships);
+    files['[Content_Types].xml'] = _utf8Bytes(contentTypes);
+  }
+
   /// [template] bytes template.xlsx, [cfg] isi config.json, [project] Project.toJson(),
   /// [photoDir] folder berisi `<slotId>.jpg`.
   /// Jika [singleDayIndex] diisi (0..6), hanya sheet hari tersebut yang disertakan.
@@ -373,9 +515,14 @@ class XlsxFiller {
     final mulai = DateTime.parse(project['mulai']);
 
     final slotPhotoPaths = <String, String>{};
+    final overflowDays = <int, DayReport>{};
     final sheets = cfg['sheets'] as List;
     for (var i = 0; i < sheets.length && i < days.length; i++) {
       if (singleDayIndex != null && i != singleDayIndex) continue;
+      if (days[i].tools.length > _templateToolRows ||
+          days[i].acts.length > _templateActivityRows) {
+        overflowDays[i] = days[i];
+      }
       final sh = sheets[i] as Map<String, dynamic>;
       final path = sh['path'] as String;
       final xml = _utf8(baseFiles[path]!);
@@ -384,7 +531,8 @@ class XlsxFiller {
       final baseSlots = (sh['slots'] as List)
           .map((e) => Slot.fromJson(e as Map<String, dynamic>))
           .toList();
-      final activeSlots = _resolveActiveSlots(baseSlots, sh['name'] as String, project);
+      final activeSlots =
+          _resolveActiveSlots(baseSlots, sh['name'] as String, project);
 
       baseFiles[path] = _utf8Bytes(_fillSheet(
         xml,
@@ -397,7 +545,8 @@ class XlsxFiller {
         activeSlots,
       ));
 
-      _applySignaturesAndDrawings(baseFiles, i + 1, project, photoDir, baseSlots, activeSlots);
+      _applySignaturesAndDrawings(
+          baseFiles, i + 1, project, photoDir, baseSlots, activeSlots);
 
       for (final slot in activeSlots) {
         final photoPath = '$photoDir/${slot.id}.jpg';
@@ -411,11 +560,14 @@ class XlsxFiller {
     if (singleDayIndex != null) {
       _pruneOtherSheets(baseFiles, sheets, singleDayIndex);
     }
+    _appendOverflowSheets(baseFiles, overflowDays);
 
     // Excel menghitung ulang semua rumus saat file dibuka.
     var wb = _utf8(baseFiles['xl/workbook.xml']!);
-    wb = wb.replaceFirstMapped(RegExp(r'<calcPr([^>]*?)/>'), (m) =>
-        '<calcPr${m.group(1)!.replaceAll(RegExp(r'\s*fullCalcOnLoad="[^"]*"'), '')} fullCalcOnLoad="1"/>');
+    wb = wb.replaceFirstMapped(
+        RegExp(r'<calcPr([^>]*?)/>'),
+        (m) =>
+            '<calcPr${m.group(1)!.replaceAll(RegExp(r'\s*fullCalcOnLoad="[^"]*"'), '')} fullCalcOnLoad="1"/>');
     baseFiles['xl/workbook.xml'] = _utf8Bytes(wb);
 
     // Perbarui judul dokumen di sharedStrings.xml dan bersihkan karakter ilegal

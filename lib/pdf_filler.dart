@@ -62,8 +62,18 @@ class PdfFiller {
 
   static String _fmtDate(DateTime d) {
     const bln = [
-      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+      'Januari',
+      'Februari',
+      'Maret',
+      'April',
+      'Mei',
+      'Juni',
+      'Juli',
+      'Agustus',
+      'September',
+      'Oktober',
+      'November',
+      'Desember',
     ];
     return '${d.day} ${bln[d.month - 1]} ${d.year}';
   }
@@ -130,7 +140,8 @@ class PdfFiller {
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.stretch,
       children: [
-        pw.Center(child: pw.Text('DOKUMENTASI PEKERJAAN HARIAN', style: styleTitle)),
+        pw.Center(
+            child: pw.Text('DOKUMENTASI PEKERJAAN HARIAN', style: styleTitle)),
         pw.SizedBox(height: 2),
         pw.Center(
           child: pw.Text(
@@ -159,46 +170,107 @@ class PdfFiller {
             children: [
               pw.TableRow(
                 children: [
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text('Nama Sekolah', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(':', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(_safe('${project['school'] ?? ''}'), maxLines: 1, style: styleVal)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text('Nama Sekolah', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(':', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(_safe('${project['school'] ?? ''}'),
+                          maxLines: 1, style: styleVal)),
                   pw.SizedBox(),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text('Hari', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(':', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(dayName, maxLines: 1, style: styleVal)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text('Hari', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(':', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(dayName, maxLines: 1, style: styleVal)),
                 ],
               ),
               pw.TableRow(
                 children: [
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text('NPSN', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(':', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(_safe('${project['npsn'] ?? ''}'), maxLines: 1, style: styleVal)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text('NPSN', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(':', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(_safe('${project['npsn'] ?? ''}'),
+                          maxLines: 1, style: styleVal)),
                   pw.SizedBox(),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text('Tanggal', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(':', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(_fmtDate(date), maxLines: 1, style: styleVal)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text('Tanggal', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(':', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(_fmtDate(date),
+                          maxLines: 1, style: styleVal)),
                 ],
               ),
               pw.TableRow(
                 children: [
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text('Kabupaten / Kota', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(':', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(_safe('${project['kab'] ?? ''}'), maxLines: 1, style: styleVal)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text('Kabupaten / Kota', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(':', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(_safe('${project['kab'] ?? ''}'),
+                          maxLines: 1, style: styleVal)),
                   pw.SizedBox(),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text('Minggu Ke-', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(':', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(angkaTerbilang((project['minggu'] as num?)?.toInt() ?? 1), maxLines: 1, style: styleVal)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text('Minggu Ke-', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(':', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(
+                          angkaTerbilang(
+                              (project['minggu'] as num?)?.toInt() ?? 1),
+                          maxLines: 1,
+                          style: styleVal)),
                 ],
               ),
               pw.TableRow(
                 children: [
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text('Provinsi', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(':', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(_safe('${project['prov'] ?? ''}'), maxLines: 1, style: styleVal)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text('Provinsi', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(':', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(_safe('${project['prov'] ?? ''}'),
+                          maxLines: 1, style: styleVal)),
                   pw.SizedBox(),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text('Bulan', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(':', style: styleLabel)),
-                  pw.Padding(padding: const pw.EdgeInsets.symmetric(vertical: 2.2), child: pw.Text(angkaTerbilang((project['bulan'] as num?)?.toInt() ?? 1), maxLines: 1, style: styleVal)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text('Bulan', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(':', style: styleLabel)),
+                  pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 2.2),
+                      child: pw.Text(
+                          angkaTerbilang(
+                              (project['bulan'] as num?)?.toInt() ?? 1),
+                          maxLines: 1,
+                          style: styleVal)),
                 ],
               ),
             ],
@@ -213,26 +285,38 @@ class PdfFiller {
     required pw.Font font,
     double fontSize = 7.0,
     pw.Alignment alignment = pw.Alignment.centerLeft,
-    pw.EdgeInsets padding = const pw.EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+    pw.EdgeInsets padding =
+        const pw.EdgeInsets.symmetric(horizontal: 3, vertical: 3.5),
+    double minHeight = 16.5,
   }) {
+    final displayText = text.isEmpty ? ' ' : text;
     return pw.Container(
       alignment: alignment,
       padding: padding,
+      constraints: pw.BoxConstraints(minHeight: minHeight),
       child: pw.Text(
-        _safe(text),
+        _safe(displayText),
         style: pw.TextStyle(font: font, fontSize: fontSize),
       ),
     );
   }
 
-  static pw.Widget _checkBoxCell(bool checked) {
+  static pw.Widget _checkBoxCell(bool checked, {double minHeight = 16.5}) {
     return pw.Container(
       alignment: pw.Alignment.center,
-      padding: const pw.EdgeInsets.symmetric(vertical: 2),
+      padding: const pw.EdgeInsets.symmetric(vertical: 2.0),
+      constraints: pw.BoxConstraints(minHeight: minHeight),
       child: checked
           ? pw.SvgImage(svg: _checkSvg, width: 9, height: 9)
           : pw.SizedBox(width: 9, height: 9),
     );
+  }
+
+  static String _formatKendala(int i, String note) {
+    final t = note.trim();
+    if (t.isEmpty) return '';
+    if (RegExp(r'^\d+[\.\)]').hasMatch(t)) return t;
+    return '${i + 1}. $t';
   }
 
   static pw.Widget _buildDataPageBody({
@@ -248,6 +332,17 @@ class PdfFiller {
     final headerBg = PdfColor.fromHex('#DCE6F2');
     final border = pw.TableBorder.all(color: PdfColors.black, width: 0.6);
 
+    // Hitung tinggi proporsional kolom 4 dan kolom 1, 2, 3 agar 100% sejajar membentuk 1 persegi panjang utuh
+    final weatherCount = day.weatherPeriods.length.clamp(1, maxWeatherPeriods);
+    final isCompactWeather = weatherCount > 5;
+    final weatherRowH = isCompactWeather ? 11.6 : 14.0;
+    final matRightRowH = isCompactWeather ? 13.0 : 16.5;
+    const headerH = 18.0;
+
+    final totalCol4Height =
+        headerH + (4 * matRightRowH) + headerH + (weatherCount * weatherRowH);
+    final col123RowH = (totalCol4Height - headerH) / 10.0;
+
     // 1. Tabel Tenaga Kerja (10 baris)
     final workerTable = pw.Table(
       border: border,
@@ -260,18 +355,23 @@ class PdfFiller {
         pw.TableRow(
           decoration: pw.BoxDecoration(color: headerBg),
           children: [
-            _cellText('No', font: bold, alignment: pw.Alignment.center),
-            _cellText('Tenaga Kerja', font: bold, alignment: pw.Alignment.center),
-            _cellText('Jml', font: bold, alignment: pw.Alignment.center),
+            _cellText('No',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
+            _cellText('Tenaga Kerja',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
+            _cellText('Jml',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
           ],
         ),
         for (var i = 0; i < maxWorkers; i++)
           pw.TableRow(
             children: [
-              _cellText('${i + 1}', font: regular, alignment: pw.Alignment.center),
+              _cellText('${i + 1}',
+                  font: regular, alignment: pw.Alignment.center, minHeight: col123RowH),
               _cellText(
                 i < day.workers.length ? day.workers[i].name : '',
                 font: regular,
+                minHeight: col123RowH,
               ),
               _cellText(
                 (i < day.workers.length && day.workers[i].count > 0)
@@ -279,13 +379,14 @@ class PdfFiller {
                     : '',
                 font: regular,
                 alignment: pw.Alignment.center,
+                minHeight: col123RowH,
               ),
             ],
           ),
       ],
     );
 
-    // 2. Tabel Alat Digunakan (7 baris)
+    // 2. Tabel Alat Digunakan (10 baris)
     final toolsTable = pw.Table(
       border: border,
       columnWidths: const {
@@ -297,17 +398,24 @@ class PdfFiller {
         pw.TableRow(
           decoration: pw.BoxDecoration(color: headerBg),
           children: [
-            _cellText('No', font: bold, alignment: pw.Alignment.center),
-            _cellText('Alat Digunakan', font: bold, alignment: pw.Alignment.center),
-            _cellText('Ada', font: bold, alignment: pw.Alignment.center),
+            _cellText('No',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
+            _cellText('Alat Digunakan',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
+            _cellText('Ada',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
           ],
         ),
         for (var i = 0; i < maxTools; i++)
           pw.TableRow(
             children: [
-              _cellText('${i + 1}', font: regular, alignment: pw.Alignment.center),
-              _cellText(i < day.tools.length ? day.tools[i] : '', font: regular),
-              _checkBoxCell(i < day.tools.length && day.tools[i].trim().isNotEmpty),
+              _cellText('${i + 1}',
+                  font: regular, alignment: pw.Alignment.center, minHeight: col123RowH),
+              _cellText(i < day.tools.length ? day.tools[i] : '',
+                  font: regular, minHeight: col123RowH),
+              _checkBoxCell(
+                  i < day.tools.length && day.tools[i].trim().isNotEmpty,
+                  minHeight: col123RowH),
             ],
           ),
       ],
@@ -325,23 +433,31 @@ class PdfFiller {
         pw.TableRow(
           decoration: pw.BoxDecoration(color: headerBg),
           children: [
-            _cellText('No', font: bold, alignment: pw.Alignment.center),
-            _cellText('Material Onsite', font: bold, alignment: pw.Alignment.center),
-            _cellText('Ada', font: bold, alignment: pw.Alignment.center),
+            _cellText('No',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
+            _cellText('Material Onsite',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
+            _cellText('Ada',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
           ],
         ),
         for (var i = 0; i < 10; i++)
           pw.TableRow(
             children: [
-              _cellText('${i + 1}', font: regular, alignment: pw.Alignment.center),
-              _cellText(i < day.materials.length ? day.materials[i] : '', font: regular),
-              _checkBoxCell(i < day.materials.length && day.materials[i].trim().isNotEmpty),
+              _cellText('${i + 1}',
+                  font: regular, alignment: pw.Alignment.center, minHeight: col123RowH),
+              _cellText(i < day.materials.length ? day.materials[i] : '',
+                  font: regular, minHeight: col123RowH),
+              _checkBoxCell(
+                  i < day.materials.length &&
+                      day.materials[i].trim().isNotEmpty,
+                  minHeight: col123RowH),
             ],
           ),
       ],
     );
 
-    // 4. Tabel Material 11..14 + Cuaca
+    // 4. Tabel Material Onsite (11..14) + Cuaca
     final matRightTable = pw.Table(
       border: border,
       columnWidths: const {
@@ -353,17 +469,25 @@ class PdfFiller {
         pw.TableRow(
           decoration: pw.BoxDecoration(color: headerBg),
           children: [
-            _cellText('No', font: bold, alignment: pw.Alignment.center),
-            _cellText('Material (Lanj.)', font: bold, alignment: pw.Alignment.center),
-            _cellText('Ada', font: bold, alignment: pw.Alignment.center),
+            _cellText('No',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
+            _cellText('Material Onsite',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
+            _cellText('Ada',
+                font: bold, alignment: pw.Alignment.center, minHeight: headerH),
           ],
         ),
         for (var i = 10; i < maxMaterials; i++)
           pw.TableRow(
             children: [
-              _cellText('${i + 1}', font: regular, alignment: pw.Alignment.center),
-              _cellText(i < day.materials.length ? day.materials[i] : '', font: regular),
-              _checkBoxCell(i < day.materials.length && day.materials[i].trim().isNotEmpty),
+              _cellText('${i + 1}',
+                  font: regular, alignment: pw.Alignment.center, minHeight: matRightRowH),
+              _cellText(i < day.materials.length ? day.materials[i] : '',
+                  font: regular, minHeight: matRightRowH),
+              _checkBoxCell(
+                  i < day.materials.length &&
+                      day.materials[i].trim().isNotEmpty,
+                  minHeight: matRightRowH),
             ],
           ),
       ],
@@ -381,25 +505,55 @@ class PdfFiller {
         pw.TableRow(
           decoration: pw.BoxDecoration(color: headerBg),
           children: [
-            _cellText('Cuaca', font: bold, alignment: pw.Alignment.center, fontSize: 6.5),
-            _cellText('Cerah', font: bold, alignment: pw.Alignment.center, fontSize: 6.0),
-            _cellText('Gerimis', font: bold, alignment: pw.Alignment.center, fontSize: 6.0),
-            _cellText('Hujan', font: bold, alignment: pw.Alignment.center, fontSize: 6.0),
+            _cellText('Cuaca',
+                font: bold,
+                alignment: pw.Alignment.center,
+                fontSize: 6.5,
+                minHeight: headerH,
+                padding:
+                    const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 2)),
+            _cellText('Cerah',
+                font: bold,
+                alignment: pw.Alignment.center,
+                fontSize: 6.0,
+                minHeight: headerH,
+                padding:
+                    const pw.EdgeInsets.symmetric(horizontal: 1, vertical: 2)),
+            _cellText('Gerimis',
+                font: bold,
+                alignment: pw.Alignment.center,
+                fontSize: 6.0,
+                minHeight: headerH,
+                padding:
+                    const pw.EdgeInsets.symmetric(horizontal: 1, vertical: 2)),
+            _cellText('Hujan',
+                font: bold,
+                alignment: pw.Alignment.center,
+                fontSize: 6.0,
+                minHeight: headerH,
+                padding:
+                    const pw.EdgeInsets.symmetric(horizontal: 1, vertical: 2)),
           ],
         ),
-        for (var i = 0; i < 5; i++)
+        for (final period in day.weatherPeriods.take(maxWeatherPeriods))
           pw.TableRow(
             children: [
-              _cellText(jamCuaca[i], font: regular, fontSize: 6.2),
-              _checkBoxCell(day.weather[i] == 0),
-              _checkBoxCell(day.weather[i] == 1),
-              _checkBoxCell(day.weather[i] == 2),
+              _cellText('${period.start} - ${period.end}',
+                  font: regular,
+                  fontSize: isCompactWeather ? 5.6 : 6.2,
+                  minHeight: weatherRowH,
+                  padding: pw.EdgeInsets.symmetric(
+                      horizontal: 2,
+                      vertical: isCompactWeather ? 1.6 : 2.5)),
+              _checkBoxCell(period.condition == 0, minHeight: weatherRowH),
+              _checkBoxCell(period.condition == 1, minHeight: weatherRowH),
+              _checkBoxCell(period.condition == 2, minHeight: weatherRowH),
             ],
-          ),
+          )
       ],
     );
 
-    // 5. Tabel Kegiatan Pelaksanaan Hari Ini (6 baris)
+    // 5. Tabel Kegiatan Pelaksanaan Hari Ini (maksimal 10 baris dengan kendala bernomor)
     final actsTable = pw.Table(
       border: border,
       columnWidths: const {
@@ -413,36 +567,50 @@ class PdfFiller {
         pw.TableRow(
           decoration: pw.BoxDecoration(color: headerBg),
           children: [
-            _cellText('No', font: bold, alignment: pw.Alignment.center),
-            _cellText('Kegiatan Pelaksanaan Hari Ini', font: bold, alignment: pw.Alignment.center),
-            _cellText('Volume', font: bold, alignment: pw.Alignment.center),
-            _cellText('Satuan', font: bold, alignment: pw.Alignment.center),
-            _cellText('Kendala / Solusi Saat Pelaksanaan', font: bold, alignment: pw.Alignment.center),
+            _cellText('No',
+                font: bold, alignment: pw.Alignment.center, minHeight: 18.0),
+            _cellText('Kegiatan Pelaksanaan Hari Ini',
+                font: bold, alignment: pw.Alignment.center, minHeight: 18.0),
+            _cellText('Volume',
+                font: bold, alignment: pw.Alignment.center, minHeight: 18.0),
+            _cellText('Satuan',
+                font: bold, alignment: pw.Alignment.center, minHeight: 18.0),
+            _cellText('Kendala / Solusi Saat Pelaksanaan',
+                font: bold, alignment: pw.Alignment.center, minHeight: 18.0),
           ],
         ),
         for (var i = 0; i < maxActs; i++)
           pw.TableRow(
             children: [
-              _cellText('${i + 1}', font: regular, alignment: pw.Alignment.center),
+              _cellText('${i + 1}',
+                  font: regular,
+                  alignment: pw.Alignment.center,
+                  minHeight: 18.0),
               _cellText(
                 i < day.acts.length ? day.acts[i].text : '',
                 font: regular,
-                padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                minHeight: 18.0,
+                padding:
+                    const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3.5),
               ),
               _cellText(
                 i < day.acts.length ? day.acts[i].volume : '',
                 font: regular,
                 alignment: pw.Alignment.center,
+                minHeight: 18.0,
               ),
               _cellText(
                 i < day.acts.length ? day.acts[i].unit : '',
                 font: regular,
                 alignment: pw.Alignment.center,
+                minHeight: 18.0,
               ),
               _cellText(
-                i < day.acts.length ? day.acts[i].note : '',
+                i < day.acts.length ? _formatKendala(i, day.acts[i].note) : '',
                 font: regular,
-                padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                minHeight: 18.0,
+                padding:
+                    const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3.5),
               ),
             ],
           ),
@@ -458,7 +626,9 @@ class PdfFiller {
       if (sigKetuaMode == 'custom') {
         final pngFile = File('$photoDir/ttd_ketua.png');
         final jpgFile = File('$photoDir/ttd_ketua.jpg');
-        final f = pngFile.existsSync() ? pngFile : (jpgFile.existsSync() ? jpgFile : null);
+        final f = pngFile.existsSync()
+            ? pngFile
+            : (jpgFile.existsSync() ? jpgFile : null);
         if (f != null) {
           return pw.Image(
             pw.MemoryImage(f.readAsBytesSync()),
@@ -479,7 +649,9 @@ class PdfFiller {
       if (sigPengawasMode == 'custom') {
         final pngFile = File('$photoDir/ttd_pengawas.png');
         final jpgFile = File('$photoDir/ttd_pengawas.jpg');
-        final f = pngFile.existsSync() ? pngFile : (jpgFile.existsSync() ? jpgFile : null);
+        final f = pngFile.existsSync()
+            ? pngFile
+            : (jpgFile.existsSync() ? jpgFile : null);
         if (f != null) {
           return pw.Image(
             pw.MemoryImage(f.readAsBytesSync()),
@@ -506,11 +678,16 @@ class PdfFiller {
           pw.Expanded(
             child: pw.Column(
               children: [
-                pw.Text('Mengetahui / Menyetujui,', style: pw.TextStyle(font: regular, fontSize: 7.5)),
+                pw.Text('Mengetahui / Menyetujui,',
+                    style: pw.TextStyle(font: regular, fontSize: 7.5)),
                 pw.SizedBox(height: 2),
-                pw.Text('Ketua P2SP', style: pw.TextStyle(font: bold, fontSize: 8.5)),
+                pw.Text('Ketua P2SP',
+                    style: pw.TextStyle(font: bold, fontSize: 8.5)),
                 pw.SizedBox(height: 4),
-                pw.Container(height: 48, alignment: pw.Alignment.center, child: buildKetuaSig()),
+                pw.Container(
+                    height: 48,
+                    alignment: pw.Alignment.center,
+                    child: buildKetuaSig()),
                 pw.SizedBox(height: 4),
                 pw.Text(
                   _safe('${project['ketua'] ?? ''}'),
@@ -526,11 +703,16 @@ class PdfFiller {
           pw.Expanded(
             child: pw.Column(
               children: [
-                pw.Text('Dibuat / Diperiksa Oleh,', style: pw.TextStyle(font: regular, fontSize: 7.5)),
+                pw.Text('Dibuat / Diperiksa Oleh,',
+                    style: pw.TextStyle(font: regular, fontSize: 7.5)),
                 pw.SizedBox(height: 2),
-                pw.Text('Pengawas Lapangan', style: pw.TextStyle(font: bold, fontSize: 8.5)),
+                pw.Text('Pengawas Lapangan',
+                    style: pw.TextStyle(font: bold, fontSize: 8.5)),
                 pw.SizedBox(height: 4),
-                pw.Container(height: 48, alignment: pw.Alignment.center, child: buildPengawasSig()),
+                pw.Container(
+                    height: 48,
+                    alignment: pw.Alignment.center,
+                    child: buildPengawasSig()),
                 pw.SizedBox(height: 4),
                 pw.Text(
                   _safe('${project['pengawas'] ?? ''}'),
@@ -573,16 +755,15 @@ class PdfFiller {
                 crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                 children: [
                   matRightTable,
-                  pw.SizedBox(height: 4),
                   weatherTable,
                 ],
               ),
             ),
           ],
         ),
-        pw.SizedBox(height: 8),
-        actsTable,
         pw.SizedBox(height: 10),
+        actsTable,
+        pw.SizedBox(height: 56.7), // Selisih 2 cm ke tanda tangan sesuai permintaan
         signatures,
       ],
     );
@@ -624,7 +805,8 @@ class PdfFiller {
               bottom: pw.BorderSide(color: PdfColors.black, width: 0.6),
             ),
           ),
-          padding: const pw.EdgeInsets.all(1.5), // Celah tipis presisi agar foto full sekotak dan garis border tetap terlihat jelas
+          padding: const pw.EdgeInsets.all(
+              1.5), // Celah tipis presisi agar foto full sekotak dan garis border tetap terlihat jelas
           alignment: pw.Alignment.center,
           child: photoBytes != null
               ? pw.Image(
@@ -682,7 +864,8 @@ class PdfFiller {
       final baseSlots = (sh['slots'] as List)
           .map((e) => Slot.fromJson(e as Map<String, dynamic>))
           .toList();
-      final active = _resolveActiveSlots(baseSlots, sh['name'] as String, project);
+      final active =
+          _resolveActiveSlots(baseSlots, sh['name'] as String, project);
       activeSlotsPerDay[i] = active;
       for (final slot in active) {
         final path = '$photoDir/${slot.id}.jpg';
@@ -735,8 +918,10 @@ class PdfFiller {
                   pw.Align(
                     alignment: pw.Alignment.centerRight,
                     child: pw.Text(
-                      _safe('Laporan Harian ${hariNama[i]} (${_fmtDate(date)}) - Hal. ${ctx.pageNumber}/${ctx.pagesCount}'),
-                      style: pw.TextStyle(font: regular, fontSize: 7, color: PdfColors.grey600),
+                      _safe(
+                          'Laporan Harian ${hariNama[i]} (${_fmtDate(date)}) - Hal. ${ctx.pageNumber}/${ctx.pagesCount}'),
+                      style: pw.TextStyle(
+                          font: regular, fontSize: 7, color: PdfColors.grey600),
                     ),
                   ),
                 ],
@@ -758,7 +943,8 @@ class PdfFiller {
                   final rows = <pw.Widget>[];
                   for (var k = 0; k < pageSlots.length; k += 2) {
                     final left = pageSlots[k];
-                    final right = (k + 1 < pageSlots.length) ? pageSlots[k + 1] : null;
+                    final right =
+                        (k + 1 < pageSlots.length) ? pageSlots[k + 1] : null;
                     rows.add(
                       pw.Padding(
                         padding: const pw.EdgeInsets.only(bottom: 4),
@@ -810,8 +996,12 @@ class PdfFiller {
                       pw.Align(
                         alignment: pw.Alignment.centerRight,
                         child: pw.Text(
-                          _safe('Dokumentasi ${hariNama[i]} (${_fmtDate(date)}) - Hal. ${ctx.pageNumber}/${ctx.pagesCount}'),
-                          style: pw.TextStyle(font: regular, fontSize: 7, color: PdfColors.grey600),
+                          _safe(
+                              'Dokumentasi ${hariNama[i]} (${_fmtDate(date)}) - Hal. ${ctx.pageNumber}/${ctx.pagesCount}'),
+                          style: pw.TextStyle(
+                              font: regular,
+                              fontSize: 7,
+                              color: PdfColors.grey600),
                         ),
                       ),
                     ],

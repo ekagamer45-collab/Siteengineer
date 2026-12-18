@@ -50,6 +50,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   bool _processing = false;
   bool _shutterFlash = false;
   bool _isVertical = false; // false = 16:9 Horizontal (3840x2160), true = 9:16 Vertikal (2160x3840)
+  bool _use4_3Frame = true; // Frame panduan rasio 4:3 saat posisi miring/horizontal
 
   Offset? _focusPointScreen;
   bool _showFocusRing = false;
@@ -295,6 +296,15 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     });
   }
 
+  Future<List<ResolutionPreset>> _adaptiveCapturePresets() async {
+    return const [
+      ResolutionPreset.ultraHigh,
+      ResolutionPreset.veryHigh,
+      ResolutionPreset.high,
+      ResolutionPreset.medium,
+    ];
+  }
+
   Future<void> _initCamera(CameraDescription cam) async {
     final oldCtrl = _controller;
     _controller = null;
@@ -302,14 +312,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     // Beri jeda 150ms agar Camera HAL Android sepenuhnya melepaskan session hardware
     await Future.delayed(const Duration(milliseconds: 150));
 
+    final presets = await _adaptiveCapturePresets();
     CameraController? readyCtrl;
     Object? lastErr;
-    for (final preset in const [
-      ResolutionPreset.high,
-      ResolutionPreset.medium,
-      ResolutionPreset.veryHigh,
-      ResolutionPreset.ultraHigh,
-    ]) {
+    for (final preset in presets) {
       final attemptCtrl = CameraController(
         cam,
         preset,
@@ -619,12 +625,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
       WatermarkData? wm;
       if (widget.enableGps && pos != null) {
-        // Gunakan alamat cache jika sudah selesai di latar belakang; bila belum tunggu maks 150ms
-        final address = _cachedAddress.isNotEmpty
-            ? _cachedAddress
-            : await _resolveAddress(pos.latitude, pos.longitude)
-                .timeout(const Duration(milliseconds: 150), onTimeout: () => '');
-
         wm = WatermarkData(
           lat: pos.latitude,
           lng: pos.longitude,
@@ -632,12 +632,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
           time: DateTime.now(),
           slotLabel: widget.slot.label,
           schoolName: widget.projectTitle ?? store.project.school,
-          address: address,
+          address: _cachedAddress,
           mapTileBytes: _cachedMapTile,
           rotation: 0,
         );
       }
-      // Opsional Horizontal 16:9 (3840x2160 4K) atau Vertikal 9:16 (2160x3840) sesuai pilihan user tanpa rotasi otomatis sistem
+      // Simpan pada rasio bingkai laporan, dengan ukuran mengikuti resolusi kamera perangkat.
       final double targetAspect = _isVertical ? (9 / 16) : (16 / 9);
 
       if (widget.onCustomSave != null) {
@@ -782,12 +782,21 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
-        backgroundColor: Colors.black87,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        systemOverlayStyle: SystemUiOverlayStyle.light,
         foregroundColor: Colors.white,
         title: Text(
           widget.slot.label,
-          style: const TextStyle(fontSize: 15),
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.bold,
+            shadows: [
+              Shadow(color: Colors.black87, blurRadius: 4),
+            ],
+          ),
         ),
         actions: [
           IconButton(
@@ -804,6 +813,31 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
             onPressed: _loading ? null : _switchCamera,
             icon: const Icon(Icons.flip_camera_ios_rounded, color: Colors.white, size: 20),
           ),
+          if (!_isVertical)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: _use4_3Frame
+                      ? Colors.amberAccent.withValues(alpha: 0.28)
+                      : Colors.white12,
+                  foregroundColor: _use4_3Frame ? Colors.amberAccent : Colors.white70,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                ),
+                icon: Icon(
+                  _use4_3Frame ? Icons.crop_free_rounded : Icons.aspect_ratio_rounded,
+                  size: 16,
+                ),
+                label: Text(
+                  _use4_3Frame ? 'Frame 4:3' : 'Full (16:9)',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5),
+                ),
+                onPressed: () {
+                  setState(() => _use4_3Frame = !_use4_3Frame);
+                  HapticFeedback.selectionClick();
+                },
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: FilledButton.tonalIcon(
@@ -964,6 +998,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         final screenH = constraints.maxHeight;
         final isLandscape = screenW > screenH;
         final activeAspect = _isVertical ? (9 / 16) : (16 / 9);
+        final show4_3Viewfinder = isLandscape && !_isVertical && _use4_3Frame;
 
         return Stack(
           fit: StackFit.expand,
@@ -1029,6 +1064,72 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
               ),
             ),
 
+            // Gradien Lembut di Bagian Atas agar Tombol AppBar Tetap Terlihat Kontras
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: isLandscape ? 68 : 88,
+              child: const IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black54,
+                        Colors.transparent,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+            // Frame Panduan Rasio 4:3 saat Miring (Landscape)
+            if (show4_3Viewfinder) ...[
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _Viewfinder4_3OverlayPainter(isLandscape: isLandscape),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 56,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: IgnorePointer(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3.5),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.7), width: 1),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.crop_3_2_rounded, size: 13, color: Colors.amberAccent),
+                          SizedBox(width: 5),
+                          Text(
+                            'BINGKAI 4:3 • HASIL EXCEL FULL',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+
             // Indikator Titik Fokus Animasi (Tap-to-Focus Reticle) & Pengatur Kecerahan Matahari
             if (_showFocusRing && _focusPointScreen != null)
               Positioned(
@@ -1046,14 +1147,15 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
             // 2. Chip Akurasi GPS Kecil & Elegan di Bagian Atas (atau status Mode Tanpa GPS)
             Positioned(
-              top: 8,
+              top: isLandscape ? (show4_3Viewfinder ? 88 : 56) : 60,
               left: 12,
-              right: 12,
+              right: isLandscape ? null : 12,
               child: SafeArea(
                 bottom: false,
                 child: widget.enableGps
                     ? Column(
                         mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: isLandscape ? CrossAxisAlignment.start : CrossAxisAlignment.center,
                         children: [
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
@@ -1116,29 +1218,27 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                           ],
                         ],
                       )
-                    : Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.7),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: Colors.orange.shade400, width: 1.2),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.gps_off_rounded, color: Colors.orange.shade400, size: 14),
-                              const SizedBox(width: 6),
-                              const Text(
-                                'Mode Kamera Tanpa GPS (Foto Bersih)',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 11.5,
-                                ),
+                    : Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.orange.shade400, width: 1.2),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.gps_off_rounded, color: Colors.orange.shade400, size: 14),
+                            const SizedBox(width: 6),
+                            const Text(
+                              'Mode Kamera Tanpa GPS (Foto Bersih)',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 11.5,
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
               ),
@@ -1148,14 +1248,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
             if (widget.enableGps && pos != null)
               Positioned(
                 left: 12,
-                bottom: isLandscape ? 16 : 126,
+                bottom: isLandscape ? 14 : 126,
                 width: isLandscape
-                    ? (screenW - 140).clamp(240.0, 520.0)
+                    ? (screenW - 130).clamp(240.0, 520.0)
                     : (screenW - 24).clamp(240.0, 480.0),
                 child: IgnorePointer(
                   child: GpsMapCameraPreviewOverlay(
                     frameAspect: activeAspect,
-                    frameWidth: isLandscape ? ((screenW - 140).clamp(240.0, 520.0)) : (screenW - 24),
+                    frameWidth: isLandscape ? ((screenW - 130).clamp(240.0, 520.0)) : (screenW - 24),
                     mapTileBytes: _cachedMapTile,
                     stamp: GpsStampPayload(
                       lat: pos.latitude,
@@ -1168,20 +1268,22 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                 ),
               ),
 
-            // 4. Panel Kontrol Jepret Foto (Landscape di Sisi Kanan Thumb, Portrait di Sisi Bawah)
+            // 4. Panel Kontrol Jepret Foto (Landscape di Sisi Kanan Thumb, Luas & Transparan)
             if (isLandscape)
               Positioned(
-                right: 16,
-                top: 24,
-                bottom: 24,
-                width: 96,
+                right: 12,
+                top: 16,
+                bottom: 16,
+                width: 84,
                 child: SafeArea(
+                  left: false,
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.5),
-                      borderRadius: BorderRadius.circular(24),
+                      color: Colors.black.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: Colors.white12, width: 1),
                     ),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
@@ -1566,4 +1668,122 @@ class _FocusBoxPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Painter untuk bingkai panduan 4:3 saat kamera miring (landscape).
+/// Menampilkan framing luas (92% tinggi layar), grid 3x3 (rule of thirds),
+/// sudut bracket emas khas kamera profesional, dan shading luar transparan lembut
+/// sehingga pandangan tetap leluasa saat membidik objek konstruksi di lapangan.
+class _Viewfinder4_3OverlayPainter extends CustomPainter {
+  final bool isLandscape;
+  _Viewfinder4_3OverlayPainter({required this.isLandscape});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final screenW = size.width;
+    final screenH = size.height;
+    if (!isLandscape || screenH <= 0 || screenW <= 0) return;
+
+    // Hitung dimensi bingkai 4:3 yang lapang dan luas (92% tinggi layar)
+    double frameH = screenH * 0.92;
+    double frameW = frameH * (4.0 / 3.0);
+    if (frameW > screenW * 0.95) {
+      frameW = screenW * 0.95;
+      frameH = frameW * (3.0 / 4.0);
+    }
+    final left = (screenW - frameW) / 2.0;
+    final top = (screenH - frameH) / 2.0;
+    final rect = Rect.fromLTWH(left, top, frameW, frameH);
+
+    // 1. Shading luar frame yang sangat lembut & tembus pandang (alpha 0.28)
+    // Tujuannya agar pembatas hitam tidak sempit, pandangan pengguna tetap lapang & leluasa
+    final scrimPaint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.28)
+      ..style = PaintingStyle.fill;
+
+    final outerPath = Path()..addRect(Rect.fromLTWH(0, 0, screenW, screenH));
+    final innerPath = Path()..addRRect(RRect.fromRectAndRadius(rect, const Radius.circular(8)));
+    final dimmedPath = Path.combine(PathOperation.difference, outerPath, innerPath);
+    canvas.drawPath(dimmedPath, scrimPaint);
+
+    // 2. Garis grid 3x3 (Rule of Thirds) halus di dalam frame 4:3
+    final gridPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.20)
+      ..strokeWidth = 1.0
+      ..style = PaintingStyle.stroke;
+
+    final oneThirdW = frameW / 3.0;
+    final oneThirdH = frameH / 3.0;
+    // Garis vertikal
+    canvas.drawLine(Offset(left + oneThirdW, top), Offset(left + oneThirdW, top + frameH), gridPaint);
+    canvas.drawLine(Offset(left + oneThirdW * 2, top), Offset(left + oneThirdW * 2, top + frameH), gridPaint);
+    // Garis horizontal
+    canvas.drawLine(Offset(left, top + oneThirdH), Offset(left + frameW, top + oneThirdH), gridPaint);
+    canvas.drawLine(Offset(left, top + oneThirdH * 2), Offset(left + frameW, top + oneThirdH * 2), gridPaint);
+
+    // 3. Garis pembatas tepi tipis frame 4:3
+    final borderPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.45)
+      ..strokeWidth = 1.2
+      ..style = PaintingStyle.stroke;
+    canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(8)), borderPaint);
+
+    // 4. Bracket sudut 4:3 khas kamera profesional (warna Amber Emas berkilau)
+    final cornerPaint = Paint()
+      ..color = const Color(0xFFFFD54F) // Amber Accent
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+
+    final cornerShadow = Paint()
+      ..color = Colors.black54
+      ..strokeWidth = 4.5
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+
+    const cLen = 22.0;
+    const cRad = 8.0;
+
+    void drawCornerBrackets(Paint p) {
+      // Sudut Kiri-Atas
+      final p1 = Path()
+        ..moveTo(left, top + cLen)
+        ..lineTo(left, top + cRad)
+        ..quadraticBezierTo(left, top, left + cRad, top)
+        ..lineTo(left + cLen, top);
+      canvas.drawPath(p1, p);
+
+      // Sudut Kanan-Atas
+      final p2 = Path()
+        ..moveTo(left + frameW - cLen, top)
+        ..lineTo(left + frameW - cRad, top)
+        ..quadraticBezierTo(left + frameW, top, left + frameW, top + cRad)
+        ..lineTo(left + frameW, top + cLen);
+      canvas.drawPath(p2, p);
+
+      // Sudut Kanan-Bawah
+      final p3 = Path()
+        ..moveTo(left + frameW, top + frameH - cLen)
+        ..lineTo(left + frameW, top + frameH - cRad)
+        ..quadraticBezierTo(left + frameW, top + frameH, left + frameW - cRad, top + frameH)
+        ..lineTo(left + frameW - cLen, top + frameH);
+      canvas.drawPath(p3, p);
+
+      // Sudut Kiri-Bawah
+      final p4 = Path()
+        ..moveTo(left + cLen, top + frameH)
+        ..lineTo(left + cRad, top + frameH)
+        ..quadraticBezierTo(left, top + frameH, left, top + frameH - cRad)
+        ..lineTo(left, top + frameH - cLen);
+      canvas.drawPath(p4, p);
+    }
+
+    drawCornerBrackets(cornerShadow);
+    drawCornerBrackets(cornerPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _Viewfinder4_3OverlayPainter oldDelegate) {
+    return oldDelegate.isLandscape != isLandscape;
+  }
 }

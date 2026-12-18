@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'models.dart';
+import 'rehab_models.dart';
 import 'store.dart';
 
 /// Struktur folder penyimpanan lokal HP di bawah `Rekapan data`:
@@ -31,19 +32,261 @@ class ExportFolderContext {
   }
 }
 
+/// Pilihan bagian / halaman tertentu yang dapat dipilih untuk diekspor
+class ExportPageOption {
+  const ExportPageOption({
+    required this.id,
+    required this.title,
+    this.subtitle,
+    this.badge,
+    required this.photoCount,
+    required this.onBuildXlsx,
+    required this.onBuildPdf,
+    this.folderContext,
+  });
+
+  final String id;
+  final String title;
+  final String? subtitle;
+  final String? badge;
+  final int photoCount;
+  final Future<String> Function(ExportSizeConfig size) onBuildXlsx;
+  final Future<String> Function(ExportSizeConfig size) onBuildPdf;
+  final ExportFolderContext? folderContext;
+}
+
+/// Helper untuk membuat opsi halaman ekspor Revitalisasi (Gabungan 7 hari atau per hari tertentu)
+List<ExportPageOption> buildRevitalisasiPageOptions({
+  required Store store,
+  Project? overrideProject,
+  String? overridePhotoDir,
+}) {
+  final p = overrideProject ?? store.project;
+  final dir = overridePhotoDir;
+  final options = <ExportPageOption>[
+    ExportPageOption(
+      id: 'all',
+      title: 'Gabungan (Semua Hari 1-7)',
+      subtitle: 'Semua sheet harian & dokumentasi foto lengkap 1 minggu',
+      badge: 'Lengkap',
+      photoCount: store.countAllRevitPhotos(),
+      onBuildXlsx: (sz) =>
+          store.exportXlsx(size: sz, overrideProject: p, overridePhotoDir: dir),
+      onBuildPdf: (sz) =>
+          store.exportPdf(size: sz, overrideProject: p, overridePhotoDir: dir),
+      folderContext: ExportFolderContext(
+        programName: 'Revitalisasi',
+        weekNumber: p.minggu,
+      ),
+    ),
+  ];
+  for (var i = 0; i < 7; i++) {
+    final dayPhotos = store.countAllRevitPhotos(singleDayIndex: i);
+    options.add(
+      ExportPageOption(
+        id: 'day_$i',
+        title: 'Hari ${i + 1} (${hariNama[i]})',
+        subtitle: 'Laporan & foto hari ${hariNama[i]} saja',
+        photoCount: dayPhotos,
+        onBuildXlsx: (sz) => store.exportXlsx(
+          singleDayIndex: i,
+          size: sz,
+          overrideProject: p,
+          overridePhotoDir: dir,
+        ),
+        onBuildPdf: (sz) => store.exportPdf(
+          singleDayIndex: i,
+          size: sz,
+          overrideProject: p,
+          overridePhotoDir: dir,
+        ),
+        folderContext: ExportFolderContext(
+          programName: 'Revitalisasi',
+          weekNumber: p.minggu,
+          dayName: hariNama[i],
+        ),
+      ),
+    );
+  }
+  return options;
+}
+
+/// Helper untuk membuat opsi halaman ekspor Rehabilitasi (Gabungan 0_50_100, 0%, 50%, 100%, Laporan Harian)
+List<ExportPageOption> buildRehabilitasiPageOptions({
+  required Store store,
+  RehabProject? overrideProject,
+  String? overridePhotoDir,
+  int dayIndex = 0,
+}) {
+  final p = overrideProject ?? store.rehabProject;
+  final dir = overridePhotoDir;
+  return [
+    ExportPageOption(
+      id: 'merged_0_50_100',
+      title: 'Gabungan (0%, 50%, 100%)',
+      subtitle: 'Satu dokumen kompilasi seluruh tahap progres (0%, 50%, 100%)',
+      badge: 'Populer',
+      photoCount: store.countAllRehabPhotos(overridePhotoDir: dir),
+      onBuildXlsx: (sz) => store.exportRehabProgress0_50_100Xlsx(
+        dayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      onBuildPdf: (sz) => store.exportRehabProgress0_50_100Pdf(
+        dayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      folderContext: ExportFolderContext(
+        programName: '0_50_100-Pengawas',
+        weekNumber: p.minggu,
+        dayName: hariNama[dayIndex],
+      ),
+    ),
+    ExportPageOption(
+      id: '0pct',
+      title: 'Progres 0% (Kondisi Awal)',
+      subtitle: 'Dokumentasi kondisi awal / lahan kosong sebelum pengerjaan',
+      photoCount: 6,
+      onBuildXlsx: (sz) => store.exportRehabSingleProgressXlsx(
+        stagePct: 0,
+        dayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      onBuildPdf: (sz) => store.exportRehabSingleProgressPdf(
+        stagePct: 0,
+        dayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      folderContext: ExportFolderContext(
+        programName: '0%-Pengawas',
+        weekNumber: p.minggu,
+        dayName: hariNama[dayIndex],
+      ),
+    ),
+    ExportPageOption(
+      id: '50pct',
+      title: 'Progres 50% (Pelaksanaan)',
+      subtitle: 'Dokumentasi pekerjaan pondasi & pasangan dinding rumah',
+      photoCount: 6,
+      onBuildXlsx: (sz) => store.exportRehabSingleProgressXlsx(
+        stagePct: 50,
+        dayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      onBuildPdf: (sz) => store.exportRehabSingleProgressPdf(
+        stagePct: 50,
+        dayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      folderContext: ExportFolderContext(
+        programName: '50%-Pengawas',
+        weekNumber: p.minggu,
+        dayName: hariNama[dayIndex],
+      ),
+    ),
+    ExportPageOption(
+      id: '100pct',
+      title: 'Progres 100% (Selesai)',
+      subtitle: 'Dokumentasi bangunan selesai utuh dan rapi',
+      photoCount: 6,
+      onBuildXlsx: (sz) => store.exportRehabSingleProgressXlsx(
+        stagePct: 100,
+        dayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      onBuildPdf: (sz) => store.exportRehabSingleProgressPdf(
+        stagePct: 100,
+        dayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      folderContext: ExportFolderContext(
+        programName: '100%-Pengawas',
+        weekNumber: p.minggu,
+        dayName: hariNama[dayIndex],
+      ),
+    ),
+    ExportPageOption(
+      id: 'harian_all',
+      title: 'Laporan Harian (Semua Hari)',
+      subtitle: 'Laporan Harian (Tabel, Pekerja, Bahan) + Dokumentasi Harian',
+      photoCount: store.countAllRehabPhotos(overridePhotoDir: dir),
+      onBuildXlsx: (sz) => store.exportRehabXlsx(
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      onBuildPdf: (sz) => store.exportRehabPdf(
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      folderContext: ExportFolderContext(
+        programName: 'Rehabilitasi Harian',
+        weekNumber: p.minggu,
+      ),
+    ),
+    ExportPageOption(
+      id: 'harian_single',
+      title: 'Laporan Hari Ini (${hariNama[dayIndex]})',
+      subtitle: 'Laporan & dokumentasi hari ${hariNama[dayIndex]} saja',
+      photoCount: store.countAllRehabPhotos(
+        singleDayIndex: dayIndex,
+        overridePhotoDir: dir,
+      ),
+      onBuildXlsx: (sz) => store.exportRehabXlsx(
+        singleDayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      onBuildPdf: (sz) => store.exportRehabPdf(
+        singleDayIndex: dayIndex,
+        size: sz,
+        overrideProject: p,
+        overridePhotoDir: dir,
+      ),
+      folderContext: ExportFolderContext(
+        programName: 'Rehabilitasi Harian',
+        weekNumber: p.minggu,
+        dayName: hariNama[dayIndex],
+      ),
+    ),
+  ];
+}
+
 /// Helper terpusat untuk menampilkan bottom sheet pengatur ukuran ekspor ala Canva
 /// (Preset Kecil / Sedang / HD + Slider % + Estimasi MB) sebelum membuat Excel / PDF.
 Future<void> showCanvaExportSheet(
   BuildContext context, {
   required String title,
   required String subtitle,
-  required int photoCount,
-  required Future<String> Function(ExportSizeConfig size) onBuildXlsx,
-  required Future<String> Function(ExportSizeConfig size) onBuildPdf,
+  int photoCount = 0,
+  Future<String> Function(ExportSizeConfig size)? onBuildXlsx,
+  Future<String> Function(ExportSizeConfig size)? onBuildPdf,
   ExportFolderContext? folderContext,
+  List<ExportPageOption>? pageOptions,
+  int initialPageIndex = 0,
 }) async {
   ExportSizeConfig currentSize = ExportSizeConfig.hd;
   bool saveToDevice = false;
+  int selectedOptionIndex = (pageOptions != null && pageOptions.isNotEmpty)
+      ? initialPageIndex.clamp(0, pageOptions.length - 1)
+      : 0;
 
   await showModalBottomSheet<void>(
     context: context,
@@ -54,11 +297,22 @@ Future<void> showCanvaExportSheet(
     ),
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setModalState) {
+        final activeOpt = (pageOptions != null && pageOptions.isNotEmpty)
+            ? pageOptions[selectedOptionIndex]
+            : null;
+
+        final currentTitle = activeOpt != null ? activeOpt.title : title;
+        final currentSubtitle = activeOpt?.subtitle ?? subtitle;
+        final currentPhotoCount = activeOpt?.photoCount ?? photoCount;
+        final currentBuildXlsx = activeOpt?.onBuildXlsx ?? onBuildXlsx!;
+        final currentBuildPdf = activeOpt?.onBuildPdf ?? onBuildPdf!;
+        final currentFolderContext = activeOpt?.folderContext ?? folderContext;
+
         final estXlsx = ExportSizeConfig.formatBytes(
-          currentSize.estimateBytes(photoCount, isPdf: false),
+          currentSize.estimateBytes(currentPhotoCount, isPdf: false),
         );
         final estPdf = ExportSizeConfig.formatBytes(
-          currentSize.estimateBytes(photoCount, isPdf: true),
+          currentSize.estimateBytes(currentPhotoCount, isPdf: true),
         );
 
         return Padding(
@@ -91,14 +345,14 @@ Future<void> showCanvaExportSheet(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          title,
+                          currentTitle,
                           style: const TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
                         Text(
-                          subtitle,
+                          currentSubtitle,
                           style: TextStyle(
                             fontSize: 12,
                             color: Colors.grey.shade700,
@@ -109,7 +363,75 @@ Future<void> showCanvaExportSheet(
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+
+              // Pilihan Halaman / Bagian yang Diekspor (jika ada)
+              if (pageOptions != null && pageOptions.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'Pilihan Bagian / Halaman yang Diekspor:',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: List.generate(pageOptions.length, (idx) {
+                      final opt = pageOptions[idx];
+                      final isSel = idx == selectedOptionIndex;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          showCheckmark: false,
+                          selectedColor: const Color(0xFF0B4F9C),
+                          backgroundColor: Colors.grey.shade100,
+                          labelStyle: TextStyle(
+                            color: isSel ? Colors.white : Colors.black87,
+                            fontWeight:
+                                isSel ? FontWeight.bold : FontWeight.w500,
+                            fontSize: 12,
+                          ),
+                          label: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(opt.title),
+                              if (opt.badge != null) ...[
+                                const SizedBox(width: 5),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 5, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: isSel
+                                        ? Colors.white.withOpacity(0.25)
+                                        : Colors.amber.shade200,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    opt.badge!,
+                                    style: TextStyle(
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.bold,
+                                      color: isSel
+                                          ? Colors.white
+                                          : Colors.brown.shade800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          selected: isSel,
+                          onSelected: (val) {
+                            if (val) {
+                              setModalState(() => selectedOptionIndex = idx);
+                            }
+                          },
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
 
               // Preset Kualitas Ala Canva
               const Text(
@@ -273,7 +595,7 @@ Future<void> showCanvaExportSheet(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          '$photoCount foto terpasang',
+                          '$currentPhotoCount foto terpasang',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: Colors.grey.shade700,
@@ -329,8 +651,8 @@ Future<void> showCanvaExportSheet(
                           context,
                           label: 'Excel (.xlsx)',
                           saveToDevice: saveToDevice,
-                          folderContext: folderContext,
-                          builder: () => onBuildXlsx(currentSize),
+                          folderContext: currentFolderContext,
+                          builder: () => currentBuildXlsx(currentSize),
                         );
                       },
                       icon: const Icon(Icons.table_view_rounded),
@@ -350,8 +672,8 @@ Future<void> showCanvaExportSheet(
                           context,
                           label: 'PDF (.pdf)',
                           saveToDevice: saveToDevice,
-                          folderContext: folderContext,
-                          builder: () => onBuildPdf(currentSize),
+                          folderContext: currentFolderContext,
+                          builder: () => currentBuildPdf(currentSize),
                         );
                       },
                       icon: const Icon(Icons.picture_as_pdf_rounded),
@@ -663,45 +985,128 @@ Future<void> showBatch3DocsExportSheet(
               ),
               const Divider(height: 18),
 
-              // SECTION 1: UNDUH 3 DOKUMEN SEKALIGUS
+              // SECTION 1: 1 BERKAS GABUNGAN RESMI (3 HALAMAN / SHEET: 0%, 50%, 100%)
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: Colors.blue.shade50,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.blue.shade200),
+                  color: const Color(0xFF0B3C7D).withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                      color: const Color(0xFF0B3C7D).withValues(alpha: 0.3),
+                      width: 1.5),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.auto_awesome, color: Colors.blue.shade900, size: 18),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Unduh 3 Dokumen Sekaligus (0%, 50%, 100%)',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                            color: Colors.blue.shade900,
+                        const Icon(Icons.auto_awesome,
+                            color: Color(0xFF0B3C7D), size: 20),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            '1 Berkas Gabungan Resmi (0%, 50%, 100%)',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                              color: Color(0xFF0B3C7D),
+                            ),
                           ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Menghasilkan dokumen untuk seluruh tahapan tanpa perlu unduh satu per satu.',
-                      style: TextStyle(fontSize: 11, color: Colors.grey.shade800),
+                      'Satu dokumen utuh berisi 3 halaman (0%, 50%, 100%) - proses cepat ~10-15 detik.',
+                      style: TextStyle(fontSize: 11.5, color: Colors.grey.shade800),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 12),
+                    // Tombol Utama PDF Gabungan (3 Halaman)
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.red.shade700,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        runExportTask(
+                          context,
+                          label: 'Kompilasi Gabungan 0_50_100 (PDF)',
+                          saveToDevice: saveToDevice,
+                          folderContext: folderContext,
+                          builder: () => onBuildMerged0_50_100Pdf(currentSize),
+                        );
+                      },
+                      icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                      label: const Text(
+                        'Unduh 1 PDF Gabungan (3 Halaman)',
+                        style: TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    // Tombol Utama Excel Gabungan (3 Sheet)
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF1D6F42),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        runExportTask(
+                          context,
+                          label: 'Kompilasi Gabungan 0_50_100 (Excel)',
+                          saveToDevice: saveToDevice,
+                          folderContext: folderContext,
+                          builder: () => onBuildMerged0_50_100Xlsx(currentSize),
+                        );
+                      },
+                      icon: const Icon(Icons.table_chart_rounded, size: 18),
+                      label: const Text(
+                        'Unduh 1 Excel Gabungan (3 Sheet)',
+                        style: TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              const SizedBox(height: 12),
+
+              // SECTION 2: PILIHAN 3 FILE TERPISAH
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.grey.shade300),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Pilihan Alternatif: 3 Berkas Terpisah',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                        color: Colors.grey.shade800,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
-                        // Tombol 3 File Excel Sekaligus
                         Expanded(
-                          child: FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF1D6F42),
-                              padding: const EdgeInsets.symmetric(vertical: 11),
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              side: const BorderSide(color: Color(0xFF1D6F42)),
                             ),
                             onPressed: () {
                               Navigator.pop(ctx);
@@ -713,17 +1118,17 @@ Future<void> showBatch3DocsExportSheet(
                                 builder: () => onBuildAll3Xlsx(currentSize),
                               );
                             },
-                            icon: const Icon(Icons.table_chart_rounded, size: 16),
-                            label: const Text('3 Excel Sekaligus', style: TextStyle(fontSize: 11.5)),
+                            icon: const Icon(Icons.table_chart_rounded, size: 15),
+                            label: const Text('3 Excel Terpisah',
+                                style: TextStyle(fontSize: 11)),
                           ),
                         ),
                         const SizedBox(width: 8),
-                        // Tombol 3 File PDF Sekaligus
                         Expanded(
-                          child: FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: Colors.red.shade700,
-                              padding: const EdgeInsets.symmetric(vertical: 11),
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              side: BorderSide(color: Colors.red.shade700),
                             ),
                             onPressed: () {
                               Navigator.pop(ctx);
@@ -735,34 +1140,12 @@ Future<void> showBatch3DocsExportSheet(
                                 builder: () => onBuildAll3Pdf(currentSize),
                               );
                             },
-                            icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
-                            label: const Text('3 PDF Sekaligus', style: TextStyle(fontSize: 11.5)),
+                            icon: const Icon(Icons.picture_as_pdf_rounded, size: 15),
+                            label: const Text('3 PDF Terpisah',
+                                style: TextStyle(fontSize: 11)),
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 6),
-                    // Tombol 1 File Kompilasi Gabungan (0_50_100-Pengawas)
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        side: BorderSide(color: Colors.blue.shade700),
-                      ),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        runExportTask(
-                          context,
-                          label: 'Kompilasi Gabungan 0_50_100-Pengawas (PDF)',
-                          saveToDevice: saveToDevice,
-                          folderContext: folderContext,
-                          builder: () => onBuildMerged0_50_100Pdf(currentSize),
-                        );
-                      },
-                      icon: const Icon(Icons.file_copy_rounded, size: 15),
-                      label: const Text(
-                        '1 File Gabungan 0_50_100 (PDF Lengkap)',
-                        style: TextStyle(fontSize: 11.5),
-                      ),
                     ),
                   ],
                 ),

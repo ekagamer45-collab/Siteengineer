@@ -422,11 +422,11 @@ void main() {
   test('Store.formatDriveDayFolderName & CloudSubmission JSON roundtrip', () {
     expect(
       Store.formatDriveDayFolderName(DateTime(2026, 11, 9)),
-      'Senin (09-11-2026)',
+      'Senin, 9 November 2026',
     );
     expect(
       Store.formatDriveDayFolderName(DateTime(2026, 11, 15)),
-      'Minggu (15-11-2026)',
+      'Minggu, 15 November 2026',
     );
 
     final sub = CloudSubmission(

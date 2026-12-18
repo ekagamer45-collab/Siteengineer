@@ -45,6 +45,10 @@ Future<bool> showSendReportToAdminDialog(
         effectiveType = 'custom';
       }
     }
+  } else if (programType == 'dok_harian') {
+    reportTitle = 'Dokumentasi Harian • ${store.dailyDocProject.pekerjaan.split('\n').first}';
+  } else if (programType == '0_50_100') {
+    reportTitle = 'Dokumentasi 0% 50% 100% • ${store.progress050100Project.pekerjaan.split('\n').first}';
   } else if (programType == 'rehabilitasi') {
     rehabProj = store.rehabProject;
     reportTitle = 'Rehabilitasi • ${rehabProj.namaPekerjaan}';
@@ -53,12 +57,15 @@ Future<bool> showSendReportToAdminDialog(
     reportTitle = 'Revitalisasi • ${revitProj.school}';
   }
 
-  final hasDailySplit = !isProgress0_50_100 && effectiveType != 'custom';
+  final hasDailySplit = !isProgress0_50_100 &&
+      effectiveType != 'custom' &&
+      effectiveType != 'dok_harian' &&
+      effectiveType != '0_50_100';
 
   int photosCountForDay(int d) {
     if (effectiveType == 'rehabilitasi') {
       return List.generate(
-        6,
+        rehabProj?.photoLabels.length ?? 6,
         (s) => File('${store.rehabPhotoDir.path}/rehab_H${d + 1}_${s + 1}.jpg').existsSync(),
       ).where((e) => e).length;
     }
@@ -80,6 +87,12 @@ Future<bool> showSendReportToAdminDialog(
   }
 
   int totalProjectPhotos() {
+    if (effectiveType == 'dok_harian') {
+      return store.countAllDailyDocPhotos();
+    }
+    if (effectiveType == '0_50_100') {
+      return store.countAllProgress050100Photos();
+    }
     if (isProgress0_50_100) {
       return progressPhotosCount();
     }
@@ -91,10 +104,22 @@ Future<bool> showSendReportToAdminDialog(
   }
 
   // `selectedDay`: -1 = Semua Hari Aktif, 0..6 = Senin..Minggu
-  // Jika hari yang dipilih saat ini belum ada foto tetapi hari lain ada foto, default ke -1 (Semua Hari)
+  // Jika pemanggil sudah memilih hari spesifik (`initialDayIndex != null`, mis. dari layar Jumat atau Tugas Hari Ini),
+  // pertahankan hari tersebut dan jangan memindahkannya ke hari lain meskipun foto hari tsb masih kosong!
   int initialDay = initialDayIndex ?? -1;
-  if (initialDay >= 0 && photosCountForDay(initialDay) == 0 && totalProjectPhotos() > 0) {
-    initialDay = -1;
+  if (initialDayIndex == null && hasDailySplit) {
+    final todayWeekday = DateTime.now().weekday; // 1=Senin..7=Minggu
+    final todayIdx = (todayWeekday - 1).clamp(0, 6);
+    if (photosCountForDay(todayIdx) > 0) {
+      initialDay = todayIdx;
+    } else {
+      for (var d = 6; d >= 0; d--) {
+        if (photosCountForDay(d) > 0) {
+          initialDay = d;
+          break;
+        }
+      }
+    }
   }
   int selectedDay = hasDailySplit ? initialDay : -1;
   // includeDocs selalu true agar dokumen Excel, PDF, dan seluruh foto dokumentasi terkirim lengkap
@@ -352,6 +377,17 @@ Future<bool> showSendReportToAdminDialog(
               '• ${sub.totalPhotos} foto tersinkron ke Admin\n• ${sub.reportFileUrls.length} file Excel/PDF tersimpan di Drive',
               style: const TextStyle(fontSize: 12),
             ),
+            if (res.message.contains('unggahan foto/dokumen tertunda')) ...[
+              const SizedBox(height: 8),
+              Text(
+                res.message,
+                style: TextStyle(
+                  color: Colors.orange.shade900,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ],
         ),
         actions: [

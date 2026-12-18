@@ -765,4 +765,158 @@ textarea.input {
   .print-doc .sig-col { flex: 1; text-align: center; }
   .print-doc .sig-box { height: 74px; display: flex; align-items: center; justify-content: center; margin: 6px 0; }
   .print-doc .sig-box img { max-height: 70px; max-width: 170px; object-fit: contain; }
+
+  /* ====== Struktur Cetak Resmi Revitalisasi (selaras lib/pdf_filler.dart) ====== */
+  @page { size: A4 portrait; margin: 20pt; }
+  .print-doc .revit-page {
+    font-family: "Times New Roman", Times, Georgia, serif;
+    color: #000000;
+    background: #FFFFFF;
+    min-height: 796pt;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .print-doc .revit-page-body { flex: 1 0 auto; }
+  .print-doc .revit-title {
+    font-size: 13pt;
+    font-weight: 700;
+    text-align: center;
+    line-height: 1.15;
+    color: #000000;
+    margin: 0;
+  }
+  .print-doc .revit-subtitle {
+    font-size: 8.5pt;
+    font-weight: 700;
+    text-align: center;
+    line-height: 1.15;
+    color: #000000;
+    margin: 2pt 0 6pt;
+  }
+  .print-doc .revit-meta-box {
+    background: #F7F9FC;
+    border: 0.8pt solid #000000;
+    padding: 4pt 8pt;
+  }
+  .print-doc .revit-meta-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  .print-doc .revit-meta-tbl td {
+    border: none;
+    padding: 2.2pt 0;
+    font-size: 7.5pt;
+    line-height: 1.15;
+    vertical-align: middle;
+    color: #000000;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .print-doc .revit-meta-tbl td.rl { font-weight: 700; }
+  .print-doc .revit-meta-tbl td.rv { font-weight: 400; }
+  .print-doc .revit-top-grid {
+    display: grid;
+    grid-template-columns: 27fr 23fr 24fr 26fr;
+    gap: 4pt;
+    align-items: start;
+    margin-top: 8pt;
+  }
+  .print-doc .revit-col4 { display: flex; flex-direction: column; }
+  .print-doc .revit-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 7pt;
+    color: #000000;
+  }
+  .print-doc .revit-tbl th,
+  .print-doc .revit-tbl td {
+    border: 0.6pt solid #000000;
+    padding: 3.5pt 3pt;
+    vertical-align: middle;
+    line-height: 1.16;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    text-align: left;
+    color: #000000;
+  }
+  .print-doc .revit-tbl th {
+    background: #DCE6F2;
+    font-weight: 700;
+    text-align: center;
+  }
+  .print-doc .revit-tbl td.rc { text-align: center; }
+  .print-doc .revit-tbl td.rchk { text-align: center; padding: 2pt 1pt; line-height: 1; }
+  .print-doc .revit-weather-tbl { margin-top: -0.6pt; }
+  .print-doc .revit-acts-tbl { margin-top: 10pt; }
+  .print-doc .revit-sig-row {
+    display: flex;
+    justify-content: space-around;
+    margin-top: 68.7pt;
+    break-inside: avoid;
+  }
+  .print-doc .revit-sig-col { flex: 1; text-align: center; color: #000000; }
+  .print-doc .revit-sig-top { font-size: 7.5pt; line-height: 1.15; }
+  .print-doc .revit-sig-role { font-size: 8.5pt; font-weight: 700; line-height: 1.15; margin-top: 2pt; }
+  .print-doc .revit-sig-box {
+    height: 48pt;
+    margin: 4pt auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .print-doc .revit-sig-box img { max-height: 48pt; max-width: 140pt; object-fit: contain; }
+  .print-doc .revit-sig-name {
+    font-size: 8.5pt;
+    font-weight: 700;
+    line-height: 1.15;
+    text-decoration: underline;
+    color: #000000;
+  }
+  .print-doc .revit-photo-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    column-gap: 10pt;
+    row-gap: 4pt;
+    margin-top: 6pt;
+    align-items: start;
+  }
+  .print-doc .revit-photo-card { break-inside: avoid; }
+  .print-doc .revit-photo-label {
+    background: #E8EEF5;
+    border: 0.6pt solid #000000;
+    padding: 3pt 5pt;
+    font-size: 7.2pt;
+    font-weight: 700;
+    line-height: 1.18;
+    color: #000000;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .print-doc .revit-photo-box {
+    width: 100%;
+    border-left: 0.6pt solid #000000;
+    border-right: 0.6pt solid #000000;
+    border-bottom: 0.6pt solid #000000;
+    padding: 1.5pt;
+    background: #FFFFFF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .print-doc .revit-photo-box img { width: 100%; height: 100%; object-fit: fill; display: block; }
+  .print-doc .revit-photo-empty { font-size: 8pt; color: #9E9E9E; }
+  .print-doc .revit-footer {
+    text-align: right;
+    font-size: 7pt;
+    color: #757575;
+    padding-top: 4pt;
+  }
 }

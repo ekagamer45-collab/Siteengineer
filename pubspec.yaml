@@ -1,7 +1,7 @@
 name: laporan_harian
 description: Aplikasi laporan harian proyek (input manual + foto ke Excel).
 publish_to: "none"
-version: 1.0.0+1
+version: 1.0.11+14
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -34,3 +34,4 @@ flutter:
     - assets/template.xlsx
     - assets/config.json
     - assets/app_logo.png
+    - assets/imported_photos/

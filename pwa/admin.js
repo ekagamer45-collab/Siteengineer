@@ -91,8 +91,8 @@
     const close = () => { modalRoot.innerHTML = ''; };
     modalRoot.querySelector('#sd-close').onclick = close;
     modalRoot.querySelector('#sd-close2').onclick = close;
-    modalRoot.querySelector('#sd-exp-pdf').onclick = () => global.SiteExport.exportAdminSubmission(sub, { format: 'pdf', modalRoot });
-    modalRoot.querySelector('#sd-exp-xls').onclick = () => global.SiteExport.exportAdminSubmission(sub, { format: 'xls', modalRoot });
+    modalRoot.querySelector('#sd-exp-pdf').onclick = () => global.SiteExport.exportAdminSubmission(sub, { format: 'pdf', modalRoot, client });
+    modalRoot.querySelector('#sd-exp-xls').onclick = () => global.SiteExport.exportAdminSubmission(sub, { format: 'xls', modalRoot, client });
     modalRoot.querySelectorAll('[data-hd-id]').forEach((el) => {
       el.onclick = async () => {
         const fid = el.getAttribute('data-hd-id');
