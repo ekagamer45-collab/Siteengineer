@@ -591,33 +591,28 @@
 
   /**
    * Indeks gaya sel (styles.xml):
-   * 0: Default Times 9pt left wrap, no border
-   * 1: Title bold 13pt center
-   * 2: Subtitle bold 9pt center
-   * 3: Meta label bold 9pt left #F7F9FC thin border
-   * 4: Meta value regular 9pt left #F7F9FC thin border
-   * 5: Table header bold 9pt center #DCE6F2 thin border
-   * 6: Table cell left 9pt thin border
-   * 7: Table cell center 9pt thin border
-   * 8: Table cell right 9pt thin border
-   * 9: Photo label bar bold 9pt left #E8EEF5 thin border
-   * 10: Photo box center grey 9pt thin border
-   * 11: Signature label regular 9pt center
-   * 12: Signature bold 9pt center
-   * 13: Signature bold underline 9pt center
-   * 14: Section header bold 9pt left #F2F4F8 thin border
-   * 15: Highlight cell yellow #FFF9C4 center 8pt thin border
-   * 16: Navy banner bold white 12pt center #1E3A5F
-   * 17: Total row bold 9pt center #D9E1F2 thin border
-   * 18: Total row bold 9pt left #D9E1F2 thin border
-   * 19: Total row bold 9pt right #D9E1F2 thin border
-   * 20: Table cell bold 9pt left thin border
-   * 21: Orange highlight bold 9pt right #FFF3E0 thin border
-   * 22: Small centered 8pt thin border (for weather/compact)
+   * 0..22: Gaya bawaan Revitalisasi & Program Custom (dipertahankan penuh 100%)
+   * 23..28: Gaya resmi Rehabilitasi Android (Times New Roman 10pt/12pt, #D9E1F2, #F2F4F8, thin border)
+   *   23: Rehab normal (Times 10pt, left, wrap, no border) [Android style 0]
+   *   24: Rehab title (Times 12pt bold, center, wrap, no border) [Android style 1]
+   *   25: Rehab bold (Times 10pt bold, left, wrap, no border) [Android style 2]
+   *   26: Rehab header biru #D9E1F2 bold center thin border (Times 10pt) [Android style 3]
+   *   27: Rehab subhead #F2F4F8 bold center thin border (Times 10pt) [Android style 4]
+   *   28: Rehab bordered normal (Times 10pt, wrap, thin border) [Android style 5]
+   *   29: Rehab bold center (Times 10pt bold, center, no border — TTD)
+   *   30: Rehab normal center (Times 10pt, center, no border — TTD)
+   * 31..37: Gaya resmi Dokumentasi Harian & 0% 50% 100% Android (Arial 10/11/12pt, putih polos, thin/medium border)
+   *   31: Arial 10pt normal left wrap no border [Android style 0]
+   *   32: Arial 12pt bold center wrap no border (Judul) [Android style 1]
+   *   33: Arial 10pt bold left wrap thin border (Label Info) [Android style 2]
+   *   34: Arial 10pt normal left wrap thin border (Nilai Info) [Android style 3]
+   *   35: Arial 11pt bold left wrap MEDIUM border (Section Bar Harian) [DailyDoc Android style 4]
+   *   36: Arial 11pt bold center wrap MEDIUM border (Header 3 Kolom 0/50/100%) [P050100 Android style 4]
+   *   37: Arial 10pt normal center wrap thin border (Kotak Foto & Caption) [Android style 5]
    */
   const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="8">
+  <fonts count="14">
     <font><sz val="9"/><name val="Times New Roman"/></font>
     <font><b/><sz val="13"/><name val="Times New Roman"/></font>
     <font><b/><sz val="9"/><name val="Times New Roman"/></font>
@@ -626,8 +621,14 @@
     <font><sz val="8"/><name val="Times New Roman"/></font>
     <font><b/><sz val="12"/><color rgb="FFFFFFFF"/><name val="Times New Roman"/></font>
     <font><b/><sz val="10"/><name val="Times New Roman"/></font>
+    <font><sz val="10"/><name val="Times New Roman"/></font>
+    <font><b/><sz val="12"/><name val="Times New Roman"/></font>
+    <font><sz val="10"/><name val="Arial"/></font>
+    <font><b/><sz val="12"/><name val="Arial"/></font>
+    <font><b/><sz val="10"/><name val="Arial"/></font>
+    <font><b/><sz val="11"/><name val="Arial"/></font>
   </fonts>
-  <fills count="8">
+  <fills count="9">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFF7F9FC"/></patternFill></fill>
@@ -636,8 +637,9 @@
     <fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F8"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFFF9C4"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFD9E1F2"/></patternFill></fill>
   </fills>
-  <borders count="2">
+  <borders count="3">
     <border><left/><right/><top/><bottom/><diagonal/></border>
     <border>
       <left style="thin"><color rgb="FF000000"/></left>
@@ -646,9 +648,16 @@
       <bottom style="thin"><color rgb="FF000000"/></bottom>
       <diagonal/>
     </border>
+    <border>
+      <left style="medium"><color rgb="FF000000"/></left>
+      <right style="medium"><color rgb="FF000000"/></right>
+      <top style="medium"><color rgb="FF000000"/></top>
+      <bottom style="medium"><color rgb="FF000000"/></bottom>
+      <diagonal/>
+    </border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="23">
+  <cellXfs count="38">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
@@ -672,17 +681,35 @@
     <xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="2" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="5" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="8" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="9" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="7" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="7" fillId="8" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="7" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="8" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="7" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="8" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="10" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="11" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="12" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="10" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="13" fillId="0" borderId="2" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="13" fillId="0" borderId="2" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="10" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
   </cellXfs>
 </styleSheet>`;
 
   class XlsxSheetBuilder {
-    constructor(name, { landscape = false, colWidths = [] } = {}) {
+    constructor(name, { landscape = false, colWidths = [], margins = null, fitToPage = true } = {}) {
       this.name = name;
       this.landscape = landscape;
       this.colWidths = colWidths;
+      this.margins = margins;
+      this.fitToPage = fitToPage;
       this.rows = new Map(); // rowNum (1-based) -> { ht, cells: Map<colIdx (0-based), { v, s }> }
       this.merges = []; // 'A1:D1'
-      this.images = []; // { fromCol, fromRow, toCol, toRow, bytes, ext } (0-based coords)
+      this._mergeSet = new Set();
+      this.images = []; // { fromCol, fromRow, toCol, toRow, bytes, ext, lockAspect, border, name } (0-based coords)
     }
 
     setRowHeight(rowNum, ht) {
@@ -696,8 +723,13 @@
     }
 
     merge(r1, c1, r2, c2, value = undefined, style = undefined) {
-      const ref = `${colIndexToLetters(c1)}${r1}:${colIndexToLetters(c2)}${r2}`;
-      this.merges.push(ref);
+      if (r1 !== r2 || c1 !== c2) {
+        const ref = `${colIndexToLetters(c1)}${r1}:${colIndexToLetters(c2)}${r2}`;
+        if (!this._mergeSet.has(ref)) {
+          this._mergeSet.add(ref);
+          this.merges.push(ref);
+        }
+      }
       if (style !== undefined) {
         for (let r = r1; r <= r2; r++) {
           for (let c = c1; c <= c2; c++) {
@@ -710,9 +742,20 @@
     }
 
     /** Sisipkan gambar (dataUrl atau Uint8Array JPEG/PNG) pada rentang sel 0-based (fromCol, fromRow) .. (toCol, toRow) */
-    addImage(fromCol, fromRow, toCol, toRow, dataUrlOrBytes, ext = 'jpeg') {
+    addImage(fromCol, fromRow, toCol, toRow, dataUrlOrBytes, extOrOpts = 'jpeg') {
       let bytes = null;
-      let finalExt = ext;
+      let finalExt = 'jpeg';
+      let lockAspect = true;
+      let border = false;
+      let name = '';
+      if (typeof extOrOpts === 'string') {
+        finalExt = extOrOpts;
+      } else if (extOrOpts && typeof extOrOpts === 'object') {
+        if (extOrOpts.ext) finalExt = extOrOpts.ext;
+        if (extOrOpts.lockAspect != null) lockAspect = Boolean(extOrOpts.lockAspect);
+        if (extOrOpts.border != null) border = Boolean(extOrOpts.border);
+        if (extOrOpts.name) name = String(extOrOpts.name);
+      }
       if (dataUrlOrBytes instanceof Uint8Array) {
         bytes = dataUrlOrBytes;
       } else if (typeof dataUrlOrBytes === 'string' && dataUrlOrBytes) {
@@ -720,7 +763,17 @@
         bytes = dataUrlToUint8Array(dataUrlOrBytes);
       }
       if (!bytes || !bytes.length) return;
-      this.images.push({ fromCol, fromRow, toCol, toRow, bytes, ext: finalExt });
+      this.images.push({
+        fromCol: Math.max(0, Math.trunc(fromCol)),
+        fromRow: Math.max(0, Math.trunc(fromRow)),
+        toCol: Math.max(0, Math.trunc(toCol)),
+        toRow: Math.max(0, Math.trunc(toRow)),
+        bytes,
+        ext: finalExt,
+        lockAspect,
+        border,
+        name,
+      });
     }
   }
 
@@ -783,13 +836,18 @@
             entries.push({ name: `xl/media/${mediaName}`, data: img.bytes });
             const imgRelId = `rIdImg${ii + 1}`;
             drawRels.push(`<Relationship Id="${imgRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${mediaName}"/>`);
+            const picName = xmlEsc(img.name || `Picture ${ii + 1}`);
+            const lockVal = img.lockAspect === false ? '0' : '1';
+            const borderXml = img.border
+              ? `<a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>`
+              : '';
             anchors.push(
               `<xdr:twoCellAnchor editAs="oneCell">` +
-              `<xdr:from><xdr:col>${img.fromCol}</xdr:col><xdr:colOff>19050</xdr:colOff><xdr:row>${img.fromRow}</xdr:row><xdr:rowOff>19050</xdr:rowOff></xdr:from>` +
-              `<xdr:to><xdr:col>${img.toCol}</xdr:col><xdr:colOff>-19050</xdr:colOff><xdr:row>${img.toRow}</xdr:row><xdr:rowOff>-19050</xdr:rowOff></xdr:to>` +
-              `<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${ii + 2}" name="Picture ${ii + 1}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="0"/></xdr:cNvPicPr></xdr:nvPicPr>` +
-              `<xdr:blipFill><a:blip r:embed="${imgRelId}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>` +
-              `<xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>` +
+              `<xdr:from><xdr:col>${img.fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${img.fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>` +
+              `<xdr:to><xdr:col>${img.toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${img.toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
+              `<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${ii + 10}" name="${picName}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="${lockVal}"/></xdr:cNvPicPr></xdr:nvPicPr>` +
+              `<xdr:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="${imgRelId}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>` +
+              `<xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${borderXml}</xdr:spPr></xdr:pic>` +
               `<xdr:clientData/></xdr:twoCellAnchor>`,
             );
           });
@@ -834,16 +892,22 @@
           ? `<mergeCells count="${sh.merges.length}">${sh.merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>`
           : '';
 
+        const m = sh.margins || { left: 0.3, right: 0.3, top: 0.35, bottom: 0.35, header: 0.2, footer: 0.2 };
+        const sheetPrXml = sh.fitToPage ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : '';
+        const pageSetupAttrs = sh.fitToPage
+          ? `paperSize="9" orientation="${sh.landscape ? 'landscape' : 'portrait'}" fitToWidth="1" fitToHeight="0"`
+          : `paperSize="9" orientation="${sh.landscape ? 'landscape' : 'portrait'}"`;
+
         const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
+  ${sheetPrXml}
   <sheetViews><sheetView workbookViewId="0"/></sheetViews>
-  <sheetFormatPr defaultRowHeight="16"/>
+  <sheetFormatPr defaultRowHeight="15"/>
   ${colsXml}
   <sheetData>${rowsXml}</sheetData>
   ${mergeXml}
-  <pageMargins left="0.3" right="0.3" top="0.35" bottom="0.35" header="0.2" footer="0.2"/>
-  <pageSetup paperSize="9" orientation="${sh.landscape ? 'landscape' : 'portrait'}" fitToWidth="1" fitToHeight="0"/>
+  <pageMargins left="${m.left}" right="${m.right}" top="${m.top}" bottom="${m.bottom}" header="${m.header}" footer="${m.footer}"/>
+  <pageSetup ${pageSetupAttrs}/>
   ${drawingRelTag}
 </worksheet>`;
         entries.push({ name: `xl/worksheets/sheet${sheetNum}.xml`, data: sheetXml });

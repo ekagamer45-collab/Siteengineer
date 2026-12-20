@@ -1896,49 +1896,143 @@
     return `${String(dt.getDate()).padStart(2, '0')}_${String(dt.getMonth() + 1).padStart(2, '0')}_${dt.getFullYear()}`;
   }
 
-  /* ====== Modul 3: Dokumentasi Harian (A4 Landscape 3x2 16:9 bottomCenter + XLSX Asli) ====== */
+  const ANDROID_DOC_MARGINS = { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 };
+
+  /** Helper menggambar baris header info (PEKERJAAN / LOKASI / TAHUN) 100% persis Android DailyDoc & 0/50/100% */
+  function drawDocMetaHeaderPdf(ctx, M, startY, W, { pekerjaan, lokasi, tahun }) {
+    let y = startY;
+    const rows = [
+      { k: 'PEKERJAAN', v: String(pekerjaan || ''), maxLines: 2 },
+      { k: 'LOKASI', v: String(lokasi || ''), maxLines: 1 },
+      { k: 'TAHUN', v: String(tahun || ''), maxLines: 1 },
+    ];
+    const lblW = 110;
+    const colW = 14;
+    const valX = M + lblW + colW;
+    const valW = W - lblW - colW;
+    const lh = 12.2;
+    ctx.fillStyle = '#000000';
+    revitSetFont(ctx, 10, false); // Android: 10pt regular untuk label maupun nilai
+    for (const row of rows) {
+      const lines = wrapRevitLines(ctx, row.v, valW).slice(0, row.maxLines);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(row.k, M, y);
+      ctx.textAlign = 'center';
+      ctx.fillText(':', M + lblW + colW / 2, y);
+      ctx.textAlign = 'left';
+      for (let li = 0; li < lines.length; li++) {
+        ctx.fillText(lines[li], valX, y + li * lh);
+      }
+      y += Math.max(1, lines.length) * lh + 3;
+    }
+    return y + 5; // total jeda 8pt sebelum tabel/bar
+  }
+
+  /* ====== Modul 3: Dokumentasi Harian (100% Selaras lib/daily_doc_pdf_filler.dart & daily_doc_xlsx_filler.dart) ====== */
   async function exportDailyDocData(dd, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
-    const safePek = safeFilename(String(dd.pekerjaan || 'PEKERJAAN').toUpperCase()).slice(0, 32);
-    const fname = `DOK_HARIAN_${safePek}_${fmtDateShortNums(dd.tanggal)}`;
+    const safePek = safeFilename(String(dd.pekerjaan || 'PEKERJAAN').toUpperCase()).slice(0, 48);
+    const fname = `DOK_HARIAN_${safePek}_${fmtDateShortNums(dd.tanggal || new Date())}`;
+
+    // Pastikan setiap halaman maksimal 6 foto (3x2) tanpa pernah menjatuhkan slot berlebih
+    const flatPages = [];
+    for (const pg of (dd.pages || [])) {
+      const allSlots = Array.isArray(pg.slots) ? pg.slots : [];
+      if (allSlots.length <= 6) {
+        flatPages.push({ sectionTitle: pg.sectionTitle || `Halaman ${pg.pageIndex || flatPages.length + 1}`, slots: allSlots });
+      } else {
+        for (let s = 0; s < allSlots.length; s += 6) {
+          const part = Math.floor(s / 6) + 1;
+          const totalParts = Math.ceil(allSlots.length / 6);
+          flatPages.push({
+            sectionTitle: `${pg.sectionTitle || `Halaman ${pg.pageIndex || 1}`} (${part}/${totalParts})`,
+            slots: allSlots.slice(s, s + 6),
+          });
+        }
+      }
+    }
+    if (!flatPages.length) flatPages.push({ sectionTitle: 'Halaman 1', slots: [] });
 
     if (format === 'xls' || format === 'xlsx') {
       const wb = new global.SiteZip.XlsxWorkbookBuilder();
-      const sh = wb.addSheet('HARIAN', { landscape: true, colWidths: Array(9).fill(15.66) });
-      let r = 1;
-      for (const pg of (dd.pages || [])) {
-        sh.merge(r, 0, r, 8, 'DOKUMENTASI PEKERJAAN HARIAN', 1); sh.setRowHeight(r++, 24);
-        sh.merge(r, 0, r, 1, 'PEKERJAAN', 3); sh.merge(r, 2, r, 8, dd.pekerjaan || '-', 4); sh.setRowHeight(r++, 18);
-        sh.merge(r, 0, r, 1, 'LOKASI', 3); sh.merge(r, 2, r, 8, dd.lokasi || '-', 4); sh.setRowHeight(r++, 18);
-        sh.merge(r, 0, r, 1, 'TAHUN', 3); sh.merge(r, 2, r, 8, dd.tahun || '2026', 4); sh.setRowHeight(r++, 18);
-        sh.merge(r, 0, r, 8, pg.sectionTitle || `Halaman ${pg.pageIndex}`, 5); sh.setRowHeight(r++, 20);
-        const slots = (pg.slots || []).slice(0, 6);
-        for (let rowIdx = 0; rowIdx < 2; rowIdx++) {
-          const top = r;
-          for (let k = 0; k < 10; k++) sh.setRowHeight(r + k, 17);
-          for (let colIdx = 0; colIdx < 3; colIdx++) {
-            const s = slots[rowIdx * 3 + colIdx];
-            const c0 = colIdx * 3;
-            const src = s ? resolvePhoto(s.slotId) : '';
-            sh.merge(top, c0, top + 9, c0 + 2, src ? '' : ((s && s.caption) || `Foto ${rowIdx * 3 + colIdx + 1}`), 10);
-            if (src) sh.addImage(c0, top - 1, c0 + 3, top + 9, src);
-          }
-          r += 10;
-          for (let colIdx = 0; colIdx < 3; colIdx++) {
-            const s = slots[rowIdx * 3 + colIdx];
-            const c0 = colIdx * 3;
-            sh.merge(r, c0, r, c0 + 2, (s && (s.caption || s.note)) || '', 9);
-          }
-          sh.setRowHeight(r++, 18);
+      const sh = wb.addSheet('HARIAN', {
+        landscape: true,
+        colWidths: Array(9).fill(15.66),
+        margins: ANDROID_DOC_MARGINS,
+        fitToPage: false,
+      });
+      const rowsPerPage = 36; // Persis Android DailyDocXlsxFiller (36 baris/halaman)
+      const pekLines = String(dd.pekerjaan || '').split(/\r?\n/);
+
+      flatPages.forEach((pg, pageIdx) => {
+        const baseRow = pageIdx * rowsPerPage;
+        // Baris 1: Judul Utama (A..I, Arial 12pt bold center, ht 24)
+        sh.merge(baseRow + 1, 0, baseRow + 1, 8, 'DOKUMENTASI PEKERJAAN HARIAN', 32);
+        sh.setRowHeight(baseRow + 1, 24);
+        // Baris 2: Kosong (pemisah)
+        // Baris 3..6: Info Proyek (A..C label bold, D..I nilai regular, thin border, ht 18)
+        let infoRow = baseRow + 3;
+        sh.merge(infoRow, 0, infoRow, 2, 'PEKERJAAN', 33);
+        sh.merge(infoRow, 3, infoRow, 8, pekLines[0] || '', 34);
+        sh.setRowHeight(infoRow, 18);
+        infoRow++;
+        if (pekLines.length > 1) {
+          sh.merge(infoRow, 0, infoRow, 2, '', 33);
+          sh.merge(infoRow, 3, infoRow, 8, pekLines.slice(1).join(' '), 34);
+          sh.setRowHeight(infoRow, 18);
+          infoRow++;
         }
-        r += 2;
-      }
+        sh.merge(infoRow, 0, infoRow, 2, 'LOKASI', 33);
+        sh.merge(infoRow, 3, infoRow, 8, dd.lokasi || '', 34);
+        sh.setRowHeight(infoRow, 18);
+        infoRow++;
+        sh.merge(infoRow, 0, infoRow, 2, 'TAHUN', 33);
+        sh.merge(infoRow, 3, infoRow, 8, dd.tahun || '', 34);
+        sh.setRowHeight(infoRow, 18);
+
+        // Baris 8: Section Title Bar (A..I, Arial 11pt bold LEFT, MEDIUM border, putih polos, ht 22)
+        sh.merge(baseRow + 8, 0, baseRow + 8, 8, pg.sectionTitle || `Halaman ${pageIdx + 1}`, 35);
+        sh.setRowHeight(baseRow + 8, 22);
+
+        // Grid Foto 2 Baris × 3 Kolom (Row 1: 9..19 + Caption 20 + Spasi 21; Row 2: 22..32 + Caption 33)
+        const slots = pg.slots || [];
+        for (let rowGrid = 0; rowGrid < 2; rowGrid++) {
+          const photoTopRow = rowGrid === 0 ? (baseRow + 9) : (baseRow + 22);
+          const photoBottomRow = photoTopRow + 10; // 11 baris × ht 15
+          const captionRow = photoBottomRow + 1;
+
+          for (let r = photoTopRow; r <= photoBottomRow; r++) {
+            sh.setRowHeight(r, 15);
+            for (let c = 0; c < 9; c++) sh.setCell(r, c, '', 37);
+          }
+
+          for (let colGrid = 0; colGrid < 3; colGrid++) {
+            const idx = rowGrid * 3 + colGrid;
+            const s = slots[idx];
+            const c0 = colGrid * 3;
+            const src = s ? resolvePhoto(s.slotId) : '';
+            if (src) {
+              sh.addImage(c0, photoTopRow - 1, c0 + 3, photoBottomRow, src, {
+                lockAspect: true,
+                border: true,
+                name: `DailyDoc_P${pageIdx + 1}_Foto_${idx + 1}`,
+              });
+            }
+            const cap = (s && String(s.caption || '').trim()) ? String(s.caption).trim() : `Foto ${idx + 1}`;
+            sh.merge(captionRow, c0, captionRow, c0 + 2, cap, 37);
+          }
+          sh.setRowHeight(captionRow, 20);
+          if (rowGrid === 0) sh.setRowHeight(captionRow + 1, 8);
+        }
+      });
+
       const blob = wb.buildBlob();
       if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
-      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi Harian (${(dd.pages || []).length} hal)`);
+      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi Harian (${flatPages.length} hal)`);
     }
 
     const canvases = [];
-    for (const pg of (dd.pages || [])) {
+    for (const pg of flatPages) {
       const p = createLandscapeCanvas(scaleFactor);
       const ctx = p.ctx;
       const M = 22;
@@ -1949,27 +2043,24 @@
       ctx.textBaseline = 'top';
       revitSetFont(ctx, 12.5, true);
       ctx.fillText('DOKUMENTASI PEKERJAAN HARIAN', p.w / 2, y);
-      y += 20;
+      y += 24;
 
-      const meta = [['PEKERJAAN', dd.pekerjaan || '-'], ['LOKASI', dd.lokasi || '-'], ['TAHUN', dd.tahun || '2026']];
-      for (const [k, v] of meta) {
-        revitSetFont(ctx, 10, true);
-        drawClippedSingleLine(ctx, k, M, y + 7, 82, 'left');
-        drawClippedSingleLine(ctx, ':', M + 84, y + 7, 10, 'center');
-        revitSetFont(ctx, 10, false);
-        drawClippedSingleLine(ctx, v, M + 96, y + 7, W - 96, 'left');
-        y += 15;
-      }
-      y += 6;
+      y = drawDocMetaHeaderPdf(ctx, M, y, W, {
+        pekerjaan: dd.pekerjaan || '',
+        lokasi: dd.lokasi || '',
+        tahun: dd.tahun || '',
+      });
 
-      // Bar sectionTitle
-      const secH = 22;
+      // Bar Section Title (putih polos, border 0.8pt hitam, Times 10pt regular — persis Android)
+      const secH = 19;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(M, y, W, secH);
       ctx.strokeStyle = '#000000';
       ctx.lineWidth = 0.8;
       ctx.strokeRect(M, y, W, secH);
-      revitSetFont(ctx, 10, true);
+      revitSetFont(ctx, 10, false);
       ctx.fillStyle = '#000000';
-      drawClippedSingleLine(ctx, pg.sectionTitle || `Halaman ${pg.pageIndex}`, M + 6, y + secH / 2, W - 12, 'left');
+      drawClippedSingleLine(ctx, pg.sectionTitle || 'Halaman 1', M + 6, y + secH / 2, W - 12, 'left');
       y += secH;
 
       const slots = (pg.slots || []).slice(0, 6);
@@ -1989,11 +2080,12 @@
         if (imgs[idx]) {
           drawCoverBottomCenter(ctx, imgs[idx], cx + 1, cy + 1, colW - 2, photoH - 2);
         } else {
-          ctx.fillStyle = '#9E9E9E';
+          ctx.fillStyle = '#757575';
           revitSetFont(ctx, 9, false);
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(revitSafeText((slots[idx] && slots[idx].caption) || `Foto ${idx + 1}`), cx + colW / 2, cy + photoH / 2);
+          const cap = (slots[idx] && String(slots[idx].caption || '').trim()) ? slots[idx].caption : `Foto ${idx + 1}`;
+          ctx.fillText(revitSafeText(cap), cx + colW / 2, cy + photoH / 2);
         }
       }
       canvases.push(p.canvas);
@@ -2023,50 +2115,101 @@
     );
   }
 
-  /* ====== Modul 4: Dokumentasi 0% 50% 100% (A4 Landscape 3x2 16:9 bottomCenter + XLSX Asli) ====== */
+  /* ====== Modul 4: Dokumentasi 0% 50% 100% (100% Selaras lib/progress_050100_pdf_filler.dart & progress_050100_xlsx_filler.dart) ====== */
   async function exportP050100Data(p0, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
     const hdr = (Array.isArray(p0.colHeaders) && p0.colHeaders.length === 3) ? p0.colHeaders : ['DOKUMENTASI 0%', 'DOKUMENTASI 50%', 'DOKUMENTASI 100%'];
-    const safePek = safeFilename(String(p0.pekerjaan || 'PEKERJAAN').toUpperCase()).slice(0, 32);
-    const fname = `DOK_0_50_100_${safePek}_${fmtDateShortNums(p0.tanggal)}`;
+    const safePek = safeFilename(String(p0.pekerjaan || 'PEKERJAAN').toUpperCase()).slice(0, 48);
+    const fname = `DOK_0_50_100_${safePek}_${fmtDateShortNums(p0.tanggal || new Date())}`;
 
-    // Ratakan halaman menjadi chunk 2 titik per halaman Landscape (persis Android)
+    // Ratakan halaman menjadi chunk 2 titik per halaman Landscape (mencegah tumpang tindih jika >2 titik)
     const pageChunks = [];
     for (const pg of (p0.pages || [])) {
-      const titiks = pg.titiks || [];
-      for (let s = 0; s < Math.max(1, titiks.length); s += 2) {
-        pageChunks.push(titiks.slice(s, s + 2));
+      const titiks = Array.isArray(pg.titiks) ? pg.titiks : [];
+      if (!titiks.length) {
+        pageChunks.push([]);
+      } else {
+        for (let s = 0; s < titiks.length; s += 2) {
+          pageChunks.push(titiks.slice(s, s + 2));
+        }
       }
     }
+    if (!pageChunks.length) pageChunks.push([]);
 
     if (format === 'xls' || format === 'xlsx') {
       const wb = new global.SiteZip.XlsxWorkbookBuilder();
-      const sh = wb.addSheet('0 50 100', { landscape: true, colWidths: Array(9).fill(15.66) });
-      let r = 1;
-      for (const chunk of pageChunks) {
-        sh.merge(r, 0, r, 8, 'DOKUMENTASI PEKERJAAN 0% 50% 100%', 1); sh.setRowHeight(r++, 24);
-        sh.merge(r, 0, r, 1, 'PEKERJAAN', 3); sh.merge(r, 2, r, 8, p0.pekerjaan || '-', 4); sh.setRowHeight(r++, 18);
-        sh.merge(r, 0, r, 1, 'LOKASI', 3); sh.merge(r, 2, r, 8, p0.lokasi || '-', 4); sh.setRowHeight(r++, 18);
-        sh.merge(r, 0, r, 1, 'TAHUN', 3); sh.merge(r, 2, r, 8, p0.tahun || '2026', 4); sh.setRowHeight(r++, 18);
-        sh.merge(r, 0, r, 2, hdr[0], 5); sh.merge(r, 3, r, 5, hdr[1], 5); sh.merge(r, 6, r, 8, hdr[2], 5); sh.setRowHeight(r++, 20);
-        for (const t of chunk) {
-          const top = r;
-          for (let k = 0; k < 10; k++) sh.setRowHeight(r + k, 17);
+      const sh = wb.addSheet('0 50 100', {
+        landscape: true,
+        colWidths: Array(9).fill(15.66),
+        margins: ANDROID_DOC_MARGINS,
+        fitToPage: false,
+      });
+      const rowsPerPage = 35; // Persis Android Progress050100XlsxFiller (35 baris/halaman)
+      const pekLines = String(p0.pekerjaan || '').split(/\r?\n/);
+
+      pageChunks.forEach((chunk, pageIdx) => {
+        const baseRow = pageIdx * rowsPerPage;
+        // Baris 1: Judul Utama (A..I, Arial 12pt bold center, ht 24)
+        sh.merge(baseRow + 1, 0, baseRow + 1, 8, 'DOKUMENTASI PEKERJAAN 0% 50% 100%', 32);
+        sh.setRowHeight(baseRow + 1, 24);
+        // Baris 2: Kosong (pemisah)
+        // Baris 3..6: Info Proyek (A..C label bold, D..I nilai regular, thin border, ht 18)
+        let infoRow = baseRow + 3;
+        sh.merge(infoRow, 0, infoRow, 2, 'PEKERJAAN', 33);
+        sh.merge(infoRow, 3, infoRow, 8, pekLines[0] || '', 34);
+        sh.setRowHeight(infoRow, 18);
+        infoRow++;
+        if (pekLines.length > 1) {
+          sh.merge(infoRow, 0, infoRow, 2, '', 33);
+          sh.merge(infoRow, 3, infoRow, 8, pekLines.slice(1).join(' '), 34);
+          sh.setRowHeight(infoRow, 18);
+          infoRow++;
+        }
+        sh.merge(infoRow, 0, infoRow, 2, 'LOKASI', 33);
+        sh.merge(infoRow, 3, infoRow, 8, p0.lokasi || '', 34);
+        sh.setRowHeight(infoRow, 18);
+        infoRow++;
+        sh.merge(infoRow, 0, infoRow, 2, 'TAHUN', 33);
+        sh.merge(infoRow, 3, infoRow, 8, p0.tahun || '', 34);
+        sh.setRowHeight(infoRow, 18);
+
+        // Baris 7: 3 Header Kolom (A..C, D..F, G..I, Arial 11pt bold CENTERED, MEDIUM border, putih polos, ht 22)
+        sh.merge(baseRow + 7, 0, baseRow + 7, 2, hdr[0], 36);
+        sh.merge(baseRow + 7, 3, baseRow + 7, 5, hdr[1], 36);
+        sh.merge(baseRow + 7, 6, baseRow + 7, 8, hdr[2], 36);
+        sh.setRowHeight(baseRow + 7, 22);
+
+        const pcts = ['0%', '50%', '100%'];
+        const drawTitikXlsx = (t, tIdx, photoTopRow, captionRow) => {
+          const photoBottomRow = photoTopRow + 10; // 11 baris × ht 15
+          for (let r = photoTopRow; r <= photoBottomRow; r++) {
+            sh.setRowHeight(r, 15);
+            for (let c = 0; c < 9; c++) sh.setCell(r, c, '', 37);
+          }
           const sids = [t.slotCol1, t.slotCol2, t.slotCol3];
-          const pcts = ['0%', '50%', '100%'];
+          const baseLbl = (t.label && String(t.label).trim()) ? String(t.label).trim() : `Titik ${tIdx}`;
           sids.forEach((sid, ci) => {
             const c0 = ci * 3;
-            const src = resolvePhoto(sid);
-            sh.merge(top, c0, top + 9, c0 + 2, src ? '' : pcts[ci], 10);
-            if (src) sh.addImage(c0, top - 1, c0 + 3, top + 9, src);
+            const src = sid ? resolvePhoto(sid) : '';
+            if (src) {
+              sh.addImage(c0, photoTopRow - 1, c0 + 3, photoBottomRow, src, {
+                lockAspect: true,
+                border: true,
+                name: `P050100_P${pageIdx + 1}_T${tIdx}_${pcts[ci]}`,
+              });
+            }
+            sh.merge(captionRow, c0, captionRow, c0 + 2, `${baseLbl} (${pcts[ci]})`, 37);
           });
-          r += 10;
-          sids.forEach((_, ci) => {
-            sh.merge(r, ci * 3, r, ci * 3 + 2, `${t.label || 'Titik'} (${pcts[ci]})`, 9);
-          });
-          sh.setRowHeight(r++, 18);
-        }
-        r += 2;
-      }
+          sh.setRowHeight(captionRow, 20);
+        };
+
+        // Titik 1: Box rows baseRow+8..18, Caption baseRow+19
+        if (chunk[0]) drawTitikXlsx(chunk[0], 1, baseRow + 8, baseRow + 19);
+        // Spasi antar baris titik: baseRow+20 (ht 8)
+        sh.setRowHeight(baseRow + 20, 8);
+        // Titik 2: Box rows baseRow+21..31, Caption baseRow+32
+        if (chunk[1]) drawTitikXlsx(chunk[1], 2, baseRow + 21, baseRow + 32);
+      });
+
       const blob = wb.buildBlob();
       if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
       return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi 0% 50% 100% (${pageChunks.length} hal)`);
@@ -2084,34 +2227,33 @@
       ctx.textBaseline = 'top';
       revitSetFont(ctx, 12.5, true);
       ctx.fillText('DOKUMENTASI PEKERJAAN 0% 50% 100%', p.w / 2, y);
-      y += 20;
+      y += 24;
 
-      const meta = [['PEKERJAAN', p0.pekerjaan || '-'], ['LOKASI', p0.lokasi || '-'], ['TAHUN', p0.tahun || '2026']];
-      for (const [k, v] of meta) {
-        revitSetFont(ctx, 10, true);
-        drawClippedSingleLine(ctx, k, M, y + 7, 82, 'left');
-        drawClippedSingleLine(ctx, ':', M + 84, y + 7, 10, 'center');
-        revitSetFont(ctx, 10, false);
-        drawClippedSingleLine(ctx, v, M + 96, y + 7, W - 96, 'left');
-        y += 15;
-      }
-      y += 6;
+      y = drawDocMetaHeaderPdf(ctx, M, y, W, {
+        pekerjaan: p0.pekerjaan || '',
+        lokasi: p0.lokasi || '',
+        tahun: p0.tahun || '',
+      });
 
+      // 3 Header Kolom (putih polos, border 0.8pt hitam, Times 10pt bold LEFT — persis Android)
       const colW = W / 3;
-      const hdrH = 22;
+      const hdrH = 20;
       for (let c = 0; c < 3; c++) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(M + c * colW, y, colW, hdrH);
         ctx.strokeStyle = '#000000';
         ctx.lineWidth = 0.8;
         ctx.strokeRect(M + c * colW, y, colW, hdrH);
         ctx.fillStyle = '#000000';
         revitSetFont(ctx, 10, true);
-        drawClippedSingleLine(ctx, hdr[c], M + c * colW + 6, y + hdrH / 2, colW - 12, 'left');
+        drawClippedSingleLine(ctx, hdr[c], M + c * colW + 4, y + hdrH / 2, colW - 8, 'left');
       }
       y += hdrH;
 
       const photoH = colW / (16 / 9);
       const pctLabels = ['0%', '50%', '100%'];
-      for (let r = 0; r < 2; r++) {
+      const rowCount = Math.max(1, Math.min(2, chunk.length));
+      for (let r = 0; r < rowCount; r++) {
         const t = chunk[r];
         const sids = t ? [t.slotCol1, t.slotCol2, t.slotCol3] : ['', '', ''];
         const imgs = await Promise.all(sids.map((sid) => loadImgSafe(sid ? resolvePhoto(sid) : '')));
@@ -2126,7 +2268,7 @@
           if (imgs[c]) {
             drawCoverBottomCenter(ctx, imgs[c], cx + 1, cy + 1, colW - 2, photoH - 2);
           } else {
-            ctx.fillStyle = '#9E9E9E';
+            ctx.fillStyle = '#757575';
             revitSetFont(ctx, 9, false);
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -2693,8 +2835,11 @@
     confirmRevitIncompleteModal,
     exportRevitalisasi,
     exportRehab,
+    exportRehabData,
     exportDailyDoc,
+    exportDailyDocData,
     exportP050100,
+    exportP050100Data,
     exportCustomFree,
     exportAdminSubmission,
     buildSubmissionDocumentBlobs,
