@@ -285,6 +285,16 @@
   }
 
   function loadImageFromFile(file) {
+    if (typeof file === 'string') {
+      return loadImageFromDataUrl(file).then((img) => ({ img, dataUrl: file }));
+    }
+    if (file && typeof HTMLCanvasElement !== 'undefined' && file instanceof HTMLCanvasElement) {
+      const dataUrl = file.toDataURL('image/jpeg', 0.92);
+      return loadImageFromDataUrl(dataUrl).then((img) => ({ img, dataUrl }));
+    }
+    if (file && typeof HTMLImageElement !== 'undefined' && file instanceof HTMLImageElement) {
+      return Promise.resolve({ img: file, dataUrl: file.src || '' });
+    }
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Gagal membaca berkas gambar.'));
@@ -705,10 +715,34 @@
     return { w: Math.round(longSide * safeAspect), h: longSide };
   }
 
-  function drawCenteredCroppedImage(ctx, source, targetW, targetH) {
+  let _reuseRotCanvas = null;
+
+  function drawCenteredCroppedImage(ctx, source, targetW, targetH, cropRect = null) {
     const srcW = source.videoWidth || source.naturalWidth || source.width;
     const srcH = source.videoHeight || source.naturalHeight || source.height;
     if (!srcW || !srcH) return;
+
+    if (cropRect && cropRect.isFit) {
+      ctx.fillStyle = '#181A1F';
+      ctx.fillRect(0, 0, targetW, targetH);
+      const ratio = Math.min(targetW / srcW, targetH / srcH);
+      const dw = Math.round(srcW * ratio);
+      const dh = Math.round(srcH * ratio);
+      const dx = Math.round((targetW - dw) / 2);
+      const dy = Math.round((targetH - dh) / 2);
+      ctx.drawImage(source, 0, 0, srcW, srcH, dx, dy, dw, dh);
+      return;
+    }
+
+    if (cropRect && Number(cropRect.width) > 0 && Number(cropRect.height) > 0) {
+      const sx = Math.max(0, Math.min(srcW - 1, Math.round(cropRect.left * srcW)));
+      const sy = Math.max(0, Math.min(srcH - 1, Math.round(cropRect.top * srcH)));
+      const sw = Math.max(1, Math.min(srcW - sx, Math.round(cropRect.width * srcW)));
+      const sh = Math.max(1, Math.min(srcH - sy, Math.round(cropRect.height * srcH)));
+      ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetW, targetH);
+      return;
+    }
+
     const targetRatio = targetW / targetH;
     const srcRatio = srcW / srcH;
 
@@ -724,31 +758,37 @@
   }
 
   /**
-   * Putar sumber gambar/video berdasarkan `rotationDeg` (0/90/180/270) lalu potong presisi
-   * sesuai rasio frame (mis. 16:9 atau 9:16), sebelum menempelkan stampel GPS tegak lurus.
+   * Putar sumber gambar/video berdasarkan `rotationDeg` (0/90/180/270) menggunakan kanvas
+   * offscreen yang dipakai ulang (anti memory-leak Safari iOS 60fps!), lalu potong sesuai rasio / cropRect.
    */
-  function drawRotatedCroppedSource(ctx, source, targetW, targetH, rotationDeg = 0, mirror = false) {
+  function drawRotatedCroppedSource(ctx, source, targetW, targetH, rotationDeg = 0, mirror = false, cropRect = null) {
     const rot = ((Number(rotationDeg) || 0) % 360 + 360) % 360;
     const rawW = source.videoWidth || source.naturalWidth || source.width;
     const rawH = source.videoHeight || source.naturalHeight || source.height;
     if (!rawW || !rawH) return;
 
     if (rot === 0 && !mirror) {
-      drawCenteredCroppedImage(ctx, source, targetW, targetH);
+      drawCenteredCroppedImage(ctx, source, targetW, targetH, cropRect);
       return;
     }
 
     const swap = rot === 90 || rot === 270;
-    const tmp = document.createElement('canvas');
-    tmp.width = swap ? rawH : rawW;
-    tmp.height = swap ? rawW : rawH;
-    const tctx = tmp.getContext('2d');
-    tctx.translate(tmp.width / 2, tmp.height / 2);
+    const tw = swap ? rawH : rawW;
+    const th = swap ? rawW : rawH;
+    if (!_reuseRotCanvas) _reuseRotCanvas = document.createElement('canvas');
+    if (_reuseRotCanvas.width !== tw || _reuseRotCanvas.height !== th) {
+      _reuseRotCanvas.width = tw;
+      _reuseRotCanvas.height = th;
+    }
+    const tctx = _reuseRotCanvas.getContext('2d');
+    tctx.setTransform(1, 0, 0, 1, 0, 0);
+    tctx.clearRect(0, 0, tw, th);
+    tctx.translate(tw / 2, th / 2);
     if (rot !== 0) tctx.rotate((rot * Math.PI) / 180);
     if (mirror) tctx.scale(-1, 1);
     tctx.drawImage(source, -rawW / 2, -rawH / 2, rawW, rawH);
 
-    drawCenteredCroppedImage(ctx, tmp, targetW, targetH);
+    drawCenteredCroppedImage(ctx, _reuseRotCanvas, targetW, targetH, cropRect);
   }
 
   async function encodeProcessedCanvasOrImage(source, aspect = 16 / 9, options = {}) {
@@ -757,13 +797,16 @@
       wm = null,
       rotationDeg = 0,
       mirror = false,
+      cropRect = null,
       mapTileImg = null,
-      longSide = 1600,
+      longSide = 1920,
+      jpegQuality = 0.90,
     } = options;
 
     const dims = computeTargetDimensions(aspect, longSide);
+    const hasValidGps = Boolean(withGps && wm && wm.lat != null && wm.lng != null);
     let tile = mapTileImg;
-    if (withGps && wm && !tile && wm.lat != null && wm.lng != null) {
+    if (hasValidGps && !tile) {
       tile = await fetchSatelliteMapTile(wm.lat, wm.lng, 2200);
     }
 
@@ -771,22 +814,23 @@
     canvas.width = dims.w;
     canvas.height = dims.h;
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#0F172A';
+    ctx.fillStyle = cropRect && cropRect.isFit ? '#181A1F' : '#0F172A';
     ctx.fillRect(0, 0, dims.w, dims.h);
-    drawRotatedCroppedSource(ctx, source, dims.w, dims.h, rotationDeg, mirror);
-    if (withGps && wm) {
+    drawRotatedCroppedSource(ctx, source, dims.w, dims.h, rotationDeg, mirror, cropRect);
+    // Jangan pernah membakar teks placeholder "Lat --.------°" ke foto final jika GPS belum terkunci!
+    if (hasValidGps) {
       drawGpsMapStamp(ctx, dims.w, dims.h, wm, tile);
     }
 
-    const hdDataUrl = canvas.toDataURL('image/jpeg', 0.88);
+    const hdDataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
     const hdBase64 = hdDataUrl.split(',')[1] || '';
 
-    const tScale = Math.min(1, 220 / Math.max(dims.w, dims.h));
+    const tScale = Math.min(1, 240 / Math.max(dims.w, dims.h));
     const tCanvas = document.createElement('canvas');
     tCanvas.width = Math.max(1, Math.round(dims.w * tScale));
     tCanvas.height = Math.max(1, Math.round(dims.h * tScale));
     tCanvas.getContext('2d').drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
-    const thumbBase64 = (tCanvas.toDataURL('image/jpeg', 0.44).split(',')[1]) || '';
+    const thumbBase64 = (tCanvas.toDataURL('image/jpeg', 0.48).split(',')[1]) || '';
 
     return {
       width: dims.w,
@@ -807,25 +851,31 @@
     const img = await loadImageFromDataUrl(dataUrl);
     const srcW = img.naturalWidth || img.width;
     const srcH = img.naturalHeight || img.height;
-    const scale = Math.min(1, 220 / Math.max(srcW, srcH));
+    const scale = Math.min(1, 240 / Math.max(srcW, srcH));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(srcW * scale));
     canvas.height = Math.max(1, Math.round(srcH * scale));
     canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    return (canvas.toDataURL('image/jpeg', 0.44).split(',')[1]) || '';
+    return (canvas.toDataURL('image/jpeg', 0.48).split(',')[1]) || '';
   }
 
-  /** Normalisasi gambar TTD (dari kanvas goresan atau upload file) ke 480x240 latar putih bersih (persis Android store.dart). */
+  /**
+   * Port `removeSignatureBackground` dari lib/store.dart:
+   * Deteksi warna kertas di tepi, hapus latar belakang putih/abu-abu dengan anti-aliasing halus,
+   * gelapkan goresan tinta (*0.85), lalu keluarkan PNG transparan + JPEG putih 480x240.
+   */
   async function encodeSignatureFromCanvasOrFile(source) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 480;
-    canvas.height = 240;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, 480, 240);
+    const W = 480;
+    const H = 240;
+    const work = document.createElement('canvas');
+    work.width = W;
+    work.height = H;
+    const wctx = work.getContext('2d');
+    wctx.fillStyle = '#FFFFFF';
+    wctx.fillRect(0, 0, W, H);
 
     if (source instanceof HTMLCanvasElement) {
-      ctx.drawImage(source, 0, 0, 480, 240);
+      wctx.drawImage(source, 0, 0, W, H);
     } else {
       const { img } = await loadImageFromFile(source);
       const srcW = img.naturalWidth || img.width;
@@ -833,32 +883,91 @@
       const ratio = Math.min(460 / srcW, 220 / srcH);
       const dw = Math.round(srcW * ratio);
       const dh = Math.round(srcH * ratio);
-      const dx = Math.round((480 - dw) / 2);
-      const dy = Math.round((240 - dh) / 2);
-      ctx.drawImage(img, dx, dy, dw, dh);
+      const dx = Math.round((W - dw) / 2);
+      const dy = Math.round((H - dh) / 2);
+      wctx.drawImage(img, dx, dy, dw, dh);
     }
 
-    const hdDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    // Hapus latar kertas ke PNG transparan + bersihkan JPEG putih
+    const imgData = wctx.getImageData(0, 0, W, H);
+    const d = imgData.data;
+    // Sampel warna latar dari 4 sudut
+    let bgR = 255, bgG = 255, bgB = 255;
+    const sampleCoords = [[2, 2], [W - 3, 2], [2, H - 3], [W - 3, H - 3], [Math.floor(W / 2), 2]];
+    let sR = 0, sG = 0, sB = 0;
+    for (const [sx, sy] of sampleCoords) {
+      const idx = (sy * W + sx) * 4;
+      sR += d[idx]; sG += d[idx + 1]; sB += d[idx + 2];
+    }
+    bgR = sR / sampleCoords.length;
+    bgG = sG / sampleCoords.length;
+    bgB = sB / sampleCoords.length;
+    const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+
+    const pngCanvas = document.createElement('canvas');
+    pngCanvas.width = W;
+    pngCanvas.height = H;
+    const pctx = pngCanvas.getContext('2d');
+    const pData = pctx.createImageData(W, H);
+    const pd = pData.data;
+
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const dist = Math.sqrt((r - bgR) ** 2 + (g - bgG) ** 2 + (b - bgB) ** 2);
+      const isPaper = (lum > Math.min(238, bgLum - 12) && dist < 42) || lum > 246;
+      if (isPaper) {
+        pd[i] = 255; pd[i + 1] = 255; pd[i + 2] = 255; pd[i + 3] = 0;
+      } else {
+        // Transisi anti-aliasing lembut di tepi tinta
+        const softEdge = Math.max(0, Math.min(1, (Math.min(242, bgLum - 6) - lum) / 48 + dist / 95));
+        const alpha = Math.round(Math.min(1, softEdge) * 255);
+        pd[i] = Math.round(r * 0.85);
+        pd[i + 1] = Math.round(g * 0.85);
+        pd[i + 2] = Math.round(b * 0.85);
+        pd[i + 3] = alpha;
+      }
+    }
+    pctx.putImageData(pData, 0, 0);
+    const pngDataUrl = pngCanvas.toDataURL('image/png');
+
+    // Komposit hasil bersih ke latar putih murni untuk JPEG sinkron Android
+    const jpgCanvas = document.createElement('canvas');
+    jpgCanvas.width = W;
+    jpgCanvas.height = H;
+    const jctx = jpgCanvas.getContext('2d');
+    jctx.fillStyle = '#FFFFFF';
+    jctx.fillRect(0, 0, W, H);
+    jctx.drawImage(pngCanvas, 0, 0);
+
+    const hdDataUrl = jpgCanvas.toDataURL('image/jpeg', 0.92);
     const hdBase64 = hdDataUrl.split(',')[1] || '';
     const thumbBase64 = await encodeThumbnailFromDataUrl(hdDataUrl);
-    return { hdDataUrl, hdBase64, thumbBase64, byteLength: Math.round((hdBase64.length * 3) / 4) };
+    return { hdDataUrl, pngDataUrl, hdBase64, thumbBase64, byteLength: Math.round((hdBase64.length * 3) / 4) };
   }
 
-  /** Kompres avatar pengguna agar muat limit Google Sheets cell (<32KB base64). */
-  async function encodeAvatarFile(file) {
-    const { img } = await loadImageFromFile(file);
-    const canvas = document.createElement('canvas');
-    canvas.width = 240;
-    canvas.height = 240;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, 240, 240);
-    drawCenteredCroppedImage(ctx, img, 240, 240);
-    let q = 0.78;
-    let b64 = (canvas.toDataURL('image/jpeg', q).split(',')[1]) || '';
-    while (b64.length > 34000 && q > 0.35) {
-      q -= 0.1;
-      b64 = (canvas.toDataURL('image/jpeg', q).split(',')[1]) || '';
+  /** Kompres avatar pengguna 360x360 adaptif agar tajam & muat batas sel Google Sheets (<=36KB base64, persis Android). */
+  async function encodeAvatarFile(fileOrImg, cropRect = null) {
+    const img = (fileOrImg instanceof HTMLImageElement || fileOrImg instanceof HTMLCanvasElement)
+      ? fileOrImg
+      : (await loadImageFromFile(fileOrImg)).img;
+    let size = 360;
+    let b64 = '';
+    while (size >= 180) {
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, size, size);
+      drawCenteredCroppedImage(ctx, img, size, size, cropRect);
+      let q = 0.82;
+      while (q >= 0.38) {
+        b64 = (canvas.toDataURL('image/jpeg', q).split(',')[1]) || '';
+        if (b64.length <= 36000) return b64;
+        q -= 0.1;
+      }
+      size -= 60;
     }
     return b64;
   }
@@ -873,6 +982,7 @@
     latLngToTile,
     computeStampMetrics,
     drawGpsMapStamp,
+    drawCenteredCroppedImage,
     drawRotatedCroppedSource,
     loadImageFromFile,
     loadImageFromDataUrl,

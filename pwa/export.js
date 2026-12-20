@@ -55,79 +55,84 @@
    * Bangun file PDF 1.4 biner asli dari daftar kanvas halaman A4 (tanpa CDN, 100% offline di iPhone Safari).
    * Setiap halaman disematkan sebagai /XObject /Subtype /Image /Filter /DCTDecode (JPEG).
    */
-  function buildPdfBlobFromCanvases(canvases, { quality = 0.86 } = {}) {
+  function buildPdfBlobFromCanvases(canvases, { quality = 0.88, maxBytes = null } = {}) {
     const pages = (canvases && canvases.length) ? canvases : [];
-    const chunks = [];
-    let byteOffset = 0;
-    const offsets = [0]; // index 0 = free object
 
-    const pushBytes = (u8) => {
-      chunks.push(u8);
-      byteOffset += u8.length;
+    const encodeAtQuality = (q) => {
+      const chunks = [];
+      let byteOffset = 0;
+      const offsets = [0];
+      const pushBytes = (u8) => { chunks.push(u8); byteOffset += u8.length; };
+      const pushStr = (s) => pushBytes(strToBytes(s));
+
+      pushStr('%PDF-1.4\n');
+      pushBytes(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+
+      const n = pages.length;
+      const totalObjs = 2 + n * 3;
+      const pageObjIds = [];
+      for (let i = 0; i < n; i++) pageObjIds.push(3 + i * 3);
+
+      offsets.push(byteOffset);
+      pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+      offsets.push(byteOffset);
+      pushStr(`2 0 obj\n<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${n} >>\nendobj\n`);
+
+      for (let i = 0; i < n; i++) {
+        const c = pages[i];
+        const pageId = 3 + i * 3;
+        const imgId = pageId + 1;
+        const contentId = pageId + 2;
+        const isLandscape = c.width > c.height;
+        const pw = isLandscape ? '841.89' : '595.28';
+        const ph = isLandscape ? '595.28' : '841.89';
+
+        const dataUrl = c.toDataURL('image/jpeg', q);
+        const jpegBytes = base64ToUint8Array((dataUrl.split(',')[1]) || '');
+        const contentStr = `q\n${pw} 0 0 ${ph} 0 0 cm\n/Im0 Do\nQ\n`;
+
+        offsets.push(byteOffset);
+        pushStr(
+          `${pageId} 0 obj\n` +
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] ` +
+          `/Resources << /XObject << /Im0 ${imgId} 0 R >> >> /Contents ${contentId} 0 R >>\n` +
+          `endobj\n`,
+        );
+
+        offsets.push(byteOffset);
+        pushStr(
+          `${imgId} 0 obj\n` +
+          `<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} ` +
+          `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\n` +
+          `stream\n`,
+        );
+        pushBytes(jpegBytes);
+        pushStr('\nendstream\nendobj\n');
+
+        offsets.push(byteOffset);
+        pushStr(`${contentId} 0 obj\n<< /Length ${contentStr.length} >>\nstream\n${contentStr}endstream\nendobj\n`);
+      }
+
+      const xrefOffset = byteOffset;
+      pushStr(`xref\n0 ${totalObjs + 1}\n`);
+      pushStr('0000000000 65535 f \n');
+      for (let id = 1; id <= totalObjs; id++) {
+        pushStr(`${String(offsets[id]).padStart(10, '0')} 00000 n \n`);
+      }
+      pushStr(`trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+      return new Blob(chunks, { type: 'application/pdf' });
     };
-    const pushStr = (s) => pushBytes(strToBytes(s));
 
-    // Header PDF 1.4 + penanda biner
-    pushStr('%PDF-1.4\n');
-    pushBytes(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
-
-    const n = pages.length;
-    const totalObjs = 2 + n * 3;
-    const pageObjIds = [];
-    for (let i = 0; i < n; i++) pageObjIds.push(3 + i * 3);
-
-    // Obj 1: Catalog
-    offsets.push(byteOffset);
-    pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-
-    // Obj 2: Pages tree
-    offsets.push(byteOffset);
-    pushStr(`2 0 obj\n<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${n} >>\nendobj\n`);
-
-    for (let i = 0; i < n; i++) {
-      const c = pages[i];
-      const pageId = 3 + i * 3;
-      const imgId = pageId + 1;
-      const contentId = pageId + 2;
-
-      const dataUrl = c.toDataURL('image/jpeg', quality);
-      const jpegBytes = base64ToUint8Array((dataUrl.split(',')[1]) || '');
-      const contentStr = 'q\n595.28 0 0 841.89 0 0 cm\n/Im0 Do\nQ\n';
-
-      // Page object
-      offsets.push(byteOffset);
-      pushStr(
-        `${pageId} 0 obj\n` +
-        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] ` +
-        `/Resources << /XObject << /Im0 ${imgId} 0 R >> >> /Contents ${contentId} 0 R >>\n` +
-        `endobj\n`,
-      );
-
-      // Image XObject (DCTDecode)
-      offsets.push(byteOffset);
-      pushStr(
-        `${imgId} 0 obj\n` +
-        `<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} ` +
-        `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\n` +
-        `stream\n`,
-      );
-      pushBytes(jpegBytes);
-      pushStr('\nendstream\nendobj\n');
-
-      // Content stream
-      offsets.push(byteOffset);
-      pushStr(`${contentId} 0 obj\n<< /Length ${contentStr.length} >>\nstream\n${contentStr}endstream\nendobj\n`);
+    let blob = encodeAtQuality(quality);
+    if (maxBytes && Number(maxBytes) > 0 && blob.size > maxBytes) {
+      const steps = [0.76, 0.64, 0.52, 0.42, 0.34];
+      for (const q of steps) {
+        if (q >= quality) continue;
+        blob = encodeAtQuality(q);
+        if (blob.size <= maxBytes) break;
+      }
     }
-
-    const xrefOffset = byteOffset;
-    pushStr(`xref\n0 ${totalObjs + 1}\n`);
-    pushStr('0000000000 65535 f \n');
-    for (let id = 1; id <= totalObjs; id++) {
-      pushStr(`${String(offsets[id]).padStart(10, '0')} 00000 n \n`);
-    }
-    pushStr(`trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
-
-    return new Blob(chunks, { type: 'application/pdf' });
+    return blob;
   }
 
   /**
@@ -550,15 +555,30 @@
     return blob;
   }
 
-  function photoSrcOf(client, scope, slotId) {
+  function photoSrcOf(client, scope, slotId, { preferPng = false } = {}) {
     const entry = client && client.workspace && client.workspace.photos
       ? (client.workspace.photos[global.SiteApi.photoManifestKey(scope, `${slotId}.jpg`)]
         || client.workspace.photos[global.SiteApi.photoManifestKey(scope, `${slotId}.png`)])
       : null;
     if (!entry || entry.deleted) return '';
+    if (preferPng && entry.pngDataUrl) return entry.pngDataUrl;
     if (entry.hdDataUrl) return entry.hdDataUrl;
     if (entry.thumbBase64) return `data:image/jpeg;base64,${entry.thumbBase64}`;
     return '';
+  }
+
+  function resolveRevitSignatures(rev, resolveCustomFn) {
+    const Ico = global.SiteIcons || {};
+    const km = (rev && rev.sigKetuaMode) || 'default';
+    const pm = (rev && rev.sigPengawasMode) || 'default';
+    let ttdK = '';
+    if (km === 'custom') ttdK = resolveCustomFn('ttd_ketua') || Ico.DEFAULT_KETUA_SIG_DATA_URL || '';
+    else if (km !== 'none') ttdK = Ico.DEFAULT_KETUA_SIG_DATA_URL || '';
+
+    let ttdP = '';
+    if (pm === 'custom') ttdP = resolveCustomFn('ttd_pengawas') || Ico.DEFAULT_PENGAWAS_SIG_URL || '';
+    else if (pm !== 'none') ttdP = Ico.DEFAULT_PENGAWAS_SIG_URL || '';
+    return { ttdK, ttdP };
   }
 
   /* ====== Struktur Resmi Laporan Harian Revitalisasi (selaras lib/pdf_filler.dart) ====== */
@@ -658,15 +678,19 @@
   function revitExportFilename(rev, dayIndex) {
     const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
     const minggu = Math.max(1, Math.trunc(Number((rev && rev.minggu) || 1)));
+    const mulai = mondayOf((rev && rev.mulai) || new Date());
     if (dayIndex != null) {
-      const dt = addDays(mondayOf((rev && rev.mulai) || new Date()), dayIndex);
+      const dt = addDays(mulai, dayIndex);
       const hariUpper = String(HARI_NAMA[dayIndex] || `H${dayIndex + 1}`).toUpperCase();
       const dd = String(dt.getDate()).padStart(2, '0');
       const mm = String(dt.getMonth() + 1).padStart(2, '0');
       const yyyy = dt.getFullYear();
       return safeFilename(`REVITALISASI_MINGGU_${minggu}_H${dayIndex + 1}_${hariUpper}_${dd}_${mm}_${yyyy}`);
     }
-    return safeFilename(`REVITALISASI_MINGGU_${minggu}_LENGKAP`);
+    const dd = String(mulai.getDate()).padStart(2, '0');
+    const mm = String(mulai.getMonth() + 1).padStart(2, '0');
+    const yyyy = mulai.getFullYear();
+    return safeFilename(`REVITALISASI_MINGGU_${minggu}_LENGKAP_${dd}_${mm}_${yyyy}`);
   }
 
   function resolveRevitSlotsFromData(rev, revitConfig, dayIndex) {
@@ -1371,7 +1395,7 @@
 </head><body>${sections}</body></html>`;
   }
 
-  async function buildRevitalisasiPdfBlobFromData(rev, indices, getSlots, resolvePhoto, ttdKSrc, ttdPSrc) {
+  async function buildRevitalisasiPdfBlobFromData(rev, indices, getSlots, resolvePhoto, ttdKSrc, ttdPSrc, pdfOpts = null) {
     const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
     const mulai = mondayOf((rev && rev.mulai) || new Date());
     const [ketuaImg, pengawasImg] = await Promise.all([loadImgSafe(ttdKSrc), loadImgSafe(ttdPSrc)]);
@@ -1564,14 +1588,144 @@
       fctx.fillText(`${pages[pi].footerPrefix} - Hal. ${pi + 1}/${total}`, REVIT_PT_W - REVIT_MARGIN, REVIT_PT_H - REVIT_MARGIN);
     }
 
-    return buildPdfBlobFromCanvases(pages.map((p) => p.canvas), { quality: 0.90 });
+    return buildPdfBlobFromCanvases(pages.map((p) => p.canvas), { quality: (pdfOpts && pdfOpts.quality) || 0.90, maxBytes: pdfOpts && pdfOpts.maxBytes });
   }
 
-  async function buildRevitalisasiPdfBlob(client, activeSlotsFn, { dayIndex = null } = {}) {
-    const rev = client.workspace.revitalisasi;
+  /** Bangun Workbook Excel .xlsx Asli Multi-Sheet (H1..H7) untuk Revitalisasi lengkap foto JPEG tertanam */
+  function buildRevitXlsxBlob(rev, indices, getSlots, resolvePhoto) {
+    const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
+    const wb = new global.SiteZip.XlsxWorkbookBuilder();
+    const mulai = mondayOf((rev && rev.mulai) || new Date());
+
+    for (const i of indices) {
+      const day = (rev && rev.days && rev.days[i]) || {};
+      const dt = addDays(mulai, i);
+      const dayName = HARI_NAMA[i] || `H${i + 1}`;
+      const sh = wb.addSheet(`H${i + 1}`, {
+        landscape: false,
+        colWidths: [4.5, 16, 5.5, 1.4, 4.5, 15, 4.5, 1.4, 4.5, 15, 4.5, 1.4, 11, 5.5, 6, 5.5],
+      });
+      let r = 1;
+      sh.merge(r, 0, r, 15, REVIT_TITLE, 1); sh.setRowHeight(r++, 22);
+      sh.merge(r, 0, r, 15, REVIT_SUBTITLE, 2); sh.setRowHeight(r++, 17);
+      const metaRows = [
+        ['Nama Sekolah', revitSafeText((rev && rev.school) || ''), 'Hari', dayName],
+        ['NPSN', revitSafeText((rev && rev.npsn) || ''), 'Tanggal', revitFmtDateLong(dt)],
+        ['Kabupaten / Kota', revitSafeText((rev && rev.kab) || ''), 'Minggu Ke-', revitAngkaTerbilang(rev && rev.minggu)],
+        ['Provinsi', revitSafeText((rev && rev.prov) || ''), 'Bulan', revitAngkaTerbilang(rev && rev.bulan)],
+      ];
+      for (const mr of metaRows) {
+        sh.merge(r, 0, r, 1, mr[0], 3);
+        sh.merge(r, 2, r, 8, `: ${mr[1]}`, 4);
+        sh.merge(r, 9, r, 11, mr[2], 3);
+        sh.merge(r, 12, r, 15, `: ${mr[3]}`, 4);
+        sh.setRowHeight(r++, 16);
+      }
+      r++;
+      // 4 tabel sejajar
+      sh.setCell(r, 0, 'No', 5); sh.setCell(r, 1, 'Tenaga Kerja', 5); sh.setCell(r, 2, 'Jml', 5);
+      sh.setCell(r, 4, 'No', 5); sh.setCell(r, 5, 'Alat Digunakan', 5); sh.setCell(r, 6, 'Ada', 5);
+      sh.setCell(r, 8, 'No', 5); sh.setCell(r, 9, 'Material Onsite', 5); sh.setCell(r, 10, 'Ada', 5);
+      sh.setCell(r, 12, 'No', 5); sh.merge(r, 13, r, 14, 'Material Onsite', 5); sh.setCell(r, 15, 'Ada', 5);
+      sh.setRowHeight(r++, 18);
+
+      const workers = Array.isArray(day.workers) ? day.workers : [];
+      const tools = Array.isArray(day.tools) ? day.tools : [];
+      const materials = Array.isArray(day.materials) ? day.materials : [];
+      const periods = revitGetWeatherPeriods(day);
+      const topRows = Math.max(10, 5 + periods.length);
+      for (let k = 0; k < topRows; k++) {
+        if (k < 10) {
+          const w = workers[k];
+          const t = tools[k] || '';
+          const m = materials[k] || '';
+          sh.setCell(r, 0, k + 1, 7);
+          sh.setCell(r, 1, revitSafeText(w ? w.name : ''), 6);
+          sh.setCell(r, 2, w && Number(w.count) > 0 ? Number(w.count) : '', 7);
+          sh.setCell(r, 4, k + 1, 7);
+          sh.setCell(r, 5, revitSafeText(t), 6);
+          sh.setCell(r, 6, String(t).trim() ? '✓' : '', 7);
+          sh.setCell(r, 8, k + 1, 7);
+          sh.setCell(r, 9, revitSafeText(m), 6);
+          sh.setCell(r, 10, String(m).trim() ? '✓' : '', 7);
+        }
+        if (k < 4) {
+          const mr = materials[10 + k] || '';
+          sh.setCell(r, 12, 11 + k, 7);
+          sh.merge(r, 13, r, 14, revitSafeText(mr), 6);
+          sh.setCell(r, 15, String(mr).trim() ? '✓' : '', 7);
+        } else if (k === 4) {
+          sh.setCell(r, 12, 'Cuaca', 5); sh.setCell(r, 13, 'Cerah', 5); sh.setCell(r, 14, 'Gerimis', 5); sh.setCell(r, 15, 'Hujan', 5);
+        } else {
+          const p = periods[k - 5];
+          if (p) {
+            sh.setCell(r, 12, `${p.start} - ${p.end}`, 22);
+            sh.setCell(r, 13, p.condition === 0 ? '✓' : '', 7);
+            sh.setCell(r, 14, p.condition === 1 ? '✓' : '', 7);
+            sh.setCell(r, 15, p.condition === 2 ? '✓' : '', 7);
+          }
+        }
+        sh.setRowHeight(r++, 16);
+      }
+      r++;
+      sh.setCell(r, 0, 'No', 5);
+      sh.merge(r, 1, r, 6, 'Kegiatan Pelaksanaan Hari Ini', 5);
+      sh.merge(r, 7, r, 8, 'Volume', 5);
+      sh.merge(r, 9, r, 10, 'Satuan', 5);
+      sh.merge(r, 11, r, 15, 'Kendala / Solusi Saat Pelaksanaan', 5);
+      sh.setRowHeight(r++, 18);
+      const acts = Array.isArray(day.acts) ? day.acts : [];
+      for (let k = 0; k < REVIT_MAX_ACTS; k++) {
+        const a = acts[k] || {};
+        sh.setCell(r, 0, k + 1, 7);
+        sh.merge(r, 1, r, 6, revitSafeText(a.text || ''), 6);
+        sh.merge(r, 7, r, 8, revitSafeText(a.volume || ''), 7);
+        sh.merge(r, 9, r, 10, revitSafeText(a.unit || ''), 7);
+        sh.merge(r, 11, r, 15, revitSafeText(revitFormatKendala(k, a.note || '')), 6);
+        sh.setRowHeight(r++, 18);
+      }
+      r += 2;
+      sh.merge(r, 0, r, 6, 'Mengetahui / Menyetujui,', 11);
+      sh.merge(r, 8, r, 15, 'Dibuat / Diperiksa Oleh,', 11); r++;
+      sh.merge(r, 0, r, 6, 'Ketua P2SP', 12);
+      sh.merge(r, 8, r, 15, 'Pengawas Lapangan', 12); r++;
+      const sigTop = r;
+      r += 3;
+      const ttdK = rev && rev.sigKetuaMode === 'custom' ? resolvePhoto('ttd_ketua') : '';
+      const ttdP = rev && rev.sigPengawasMode === 'custom' ? resolvePhoto('ttd_pengawas') : '';
+      if (ttdK) sh.addImage(2, sigTop - 1, 5, sigTop + 2, ttdK);
+      if (ttdP) sh.addImage(10, sigTop - 1, 13, sigTop + 2, ttdP);
+      sh.merge(r, 0, r, 6, revitSafeText((rev && rev.ketua) || ''), 13);
+      sh.merge(r, 8, r, 15, revitSafeText((rev && rev.pengawas) || ''), 13);
+      r += 2;
+
+      // Foto dokumentasi 2 kolom tertanam langsung di sheet
+      const slots = getSlots(i) || [];
+      for (let k = 0; k < slots.length; k += 2) {
+        const sl = slots[k], sr = slots[k + 1];
+        sh.merge(r, 0, r, 6, revitSafeText(sl.label || ''), 9);
+        if (sr) sh.merge(r, 8, r, 15, revitSafeText(sr.label || ''), 9);
+        sh.setRowHeight(r++, 18);
+        const top = r;
+        for (let rr = 0; rr < 8; rr++) sh.setRowHeight(r + rr, 17);
+        const sL = resolvePhoto(sl.id);
+        sh.merge(top, 0, top + 7, 6, sL ? '' : '(Belum ada foto)', 10);
+        if (sL) sh.addImage(0, top - 1, 7, top + 7, sL);
+        if (sr) {
+          const sR = resolvePhoto(sr.id);
+          sh.merge(top, 8, top + 7, 15, sR ? '' : '(Belum ada foto)', 10);
+          if (sR) sh.addImage(8, top - 1, 16, top + 7, sR);
+        }
+        r += 9;
+      }
+    }
+    return wb.buildBlob();
+  }
+
+  async function buildRevitalisasiPdfBlob(client, activeSlotsFn, { dayIndex = null, revOverride = null, scope = 'revit', quality = 0.90, maxBytes = null } = {}) {
+    const rev = revOverride || client.workspace.revitalisasi;
     const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
-    const ttdK = rev.sigKetuaMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_ketua') : '';
-    const ttdP = rev.sigPengawasMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_pengawas') : '';
+    const { ttdK, ttdP } = resolveRevitSignatures(rev, (sid) => photoSrcOf(client, scope, sid, { preferPng: true }));
     const getSlots = typeof activeSlotsFn === 'function'
       ? (i) => activeSlotsFn(i)
       : (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i);
@@ -1579,16 +1733,32 @@
       rev,
       indices,
       getSlots,
-      (slotId) => photoSrcOf(client, 'revit', slotId),
+      (slotId) => photoSrcOf(client, scope, slotId),
       ttdK,
       ttdP,
+      { quality, maxBytes },
     );
   }
 
-  async function exportRevitalisasiData(rev, getSlots, resolvePhoto, ttdK, ttdP, { dayIndex = null, format = 'pdf', modalRoot = null } = {}) {
+  function showXlsxReadyModal(modalRoot, blob, filename, title, summary) {
+    const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    if (modalRoot) {
+      showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary });
+    } else {
+      downloadBlob(blob, filename);
+    }
+    return blob;
+  }
+
+  async function exportRevitalisasiData(rev, getSlots, resolvePhoto, ttdK, ttdP, { dayIndex = null, format = 'pdf', modalRoot = null, quality = 0.90, maxBytes = null, silent = false } = {}) {
     const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
     const label = revitExportFilename(rev, dayIndex);
-    if (format === 'xls') {
+    if (format === 'xls' || format === 'xlsx') {
+      if (global.SiteZip && global.SiteZip.XlsxWorkbookBuilder) {
+        const blob = buildRevitXlsxBlob(rev, indices, getSlots, resolvePhoto);
+        if (silent) return { blob, filename: `${label}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+        return showXlsxReadyModal(modalRoot, blob, `${label}.xlsx`, label, `Excel Resmi (.xlsx) Revitalisasi (${dayIndex != null ? '1 Hari' : '7 Hari'}) + Foto Tertanam`);
+      }
       const rawHtml = buildRevitExcelHtml(label, rev, indices, getSlots, resolvePhoto);
       return downloadExcelHtml(`${label}.xls`, label, '', modalRoot, { rawHtml });
     }
@@ -1597,7 +1767,8 @@
       printInPage(label, html);
       return null;
     }
-    const pdfBlob = await buildRevitalisasiPdfBlobFromData(rev, indices, getSlots, resolvePhoto, ttdK, ttdP);
+    const pdfBlob = await buildRevitalisasiPdfBlobFromData(rev, indices, getSlots, resolvePhoto, ttdK, ttdP, { quality, maxBytes });
+    if (silent) return { blob: pdfBlob, filename: `${label}.pdf`, mimeType: 'application/pdf' };
     showDownloadReadyModal(modalRoot, {
       blob: pdfBlob,
       filename: `${label}.pdf`,
@@ -1608,370 +1779,898 @@
     return pdfBlob;
   }
 
-  async function exportRevitalisasi(client, activeSlotsFn, { dayIndex = null, format = 'pdf', modalRoot = null } = {}) {
-    const rev = client.workspace.revitalisasi;
-    const ttdK = rev.sigKetuaMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_ketua') : '';
-    const ttdP = rev.sigPengawasMode === 'custom' ? photoSrcOf(client, 'revit', 'ttd_pengawas') : '';
+  async function exportRevitalisasi(client, activeSlotsFn, { dayIndex = null, format = 'pdf', modalRoot = null, revOverride = null, scope = 'revit', quality = 0.90, maxBytes = null, silent = false } = {}) {
+    const rev = revOverride || client.workspace.revitalisasi;
+    const { ttdK, ttdP } = resolveRevitSignatures(rev, (sid) => photoSrcOf(client, scope, sid, { preferPng: true }));
     const getSlots = typeof activeSlotsFn === 'function'
       ? (i) => activeSlotsFn(i)
       : (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i);
     return exportRevitalisasiData(
       rev,
       getSlots,
-      (slotId) => photoSrcOf(client, 'revit', slotId),
+      (slotId) => photoSrcOf(client, scope, slotId),
       ttdK,
       ttdP,
-      { dayIndex, format, modalRoot },
+      { dayIndex, format, modalRoot, quality, maxBytes, silent },
     );
   }
 
-  async function exportRehab(client, { dayIndex = null, format = 'pdf', modalRoot = null } = {}) {
-    const { HARI_NAMA, mondayOf, addDays, formatDisplayDateId } = global.SiteApi;
-    const reh = client.workspace.rehabilitasi;
-    const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
-    const title = safeFilename(`Rehabilitasi_M${reh.minggu}${dayIndex != null ? `_H${dayIndex + 1}` : '_Lengkap'}`);
-
-    if (format === 'xls' || format === 'print') {
-      const headerHtml = `<h1>LAPORAN REHABILITASI — MINGGU ${esc(reh.minggu)}</h1>
-        <table class="meta"><tr><td><strong>Instansi</strong></td><td>: ${esc(reh.instansi)}</td><td><strong>No. SPK</strong></td><td>: ${esc(reh.nomorSpk)}</td></tr>
-        <tr><td><strong>Pekerjaan</strong></td><td>: ${esc(reh.namaPekerjaan)}</td><td><strong>Nilai Kontrak</strong></td><td>: ${esc(reh.nilaiKontrak)}</td></tr></table>`;
-      const daysHtml = indices.map((i) => {
-        const d = reh.days[i] || {};
-        const dt = addDays(mondayOf(reh.mulai), i);
-        const photos = format === 'print'
-          ? (reh.photoLabels || []).map((lbl, si) => ({ lbl, src: photoSrcOf(client, 'rehab', `rehab_H${i + 1}_${si + 1}`) })).filter((x) => x.src)
-          : [];
-        return `<h2>${esc(HARI_NAMA[i])} (${esc(formatDisplayDateId(dt))}) ${d.isLibur ? '— LIBUR' : ''}</h2>
-          <table class="grid">
-            <tr><th>Tenaga Kerja</th><td>${esc((d.workers || []).map((w) => `${w.name}: ${w.count}`).join(', ') || '-')}</td></tr>
-            <tr><th>Cuaca</th><td>Baik: ${esc(d.cuacaBaik || '-')} | Hujan: ${esc(d.cuacaHujan || '-')}</td></tr>
-            <tr><th>Kegiatan</th><td>${esc((d.activities || []).join('; ') || '-')}</td></tr>
-            <tr><th>Alat &amp; Bahan</th><td>${esc((d.tools || []).join(', ') || '-')} | ${esc((d.materials || []).map((m) => `${m.jenis} (${m.diterima} ${m.satuan})`).join(', ') || '-')}</td></tr>
-            <tr><th>Catatan</th><td>${esc(d.catatan || '-')}</td></tr>
-          </table>
-          ${photos.length ? `<div class="photo-grid">${photos.map((p) => `<div class="pbox"><img src="${p.src}" /><div class="pcap">${esc(p.lbl)}</div></div>`).join('')}</div>` : ''}`;
-      }).join('');
-      if (format === 'xls') return downloadExcelHtml(`${title}.xls`, title, headerHtml + daysHtml, modalRoot);
-      printInPage(title, headerHtml + daysHtml);
+  /* ====== Modul 2: Rehabilitasi (Delegasi ke SiteRehabExport — 7 cakupan dokumen penuh!) ====== */
+  async function exportRehabData(reh, resolvePhoto, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    const R = global.SiteRehabExport;
+    const fname = R.rehabFilename(reh, { mode, dayIndex, stagePct });
+    if (format === 'xls' || format === 'xlsx') {
+      const blob = R.buildRehabXlsxBlob(reh, { mode, dayIndex, stagePct, resolvePhoto });
+      if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Rehabilitasi — ${mode}`);
+    }
+    const canvases = await R.buildRehabPdfCanvases(reh, { mode, dayIndex, stagePct, resolvePhoto, scaleFactor });
+    if (format === 'print') {
+      printInPage(fname, R.buildPrintHtmlFromCanvases(canvases));
       return null;
     }
+    const pdfBlob = buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
+    if (silent) return { blob: pdfBlob, filename: `${fname}.pdf`, mimeType: 'application/pdf' };
+    showDownloadReadyModal(modalRoot, {
+      blob: pdfBlob,
+      filename: `${fname}.pdf`,
+      mimeType: 'application/pdf',
+      title: fname,
+      summary: `PDF Rehabilitasi (${canvases.length} halaman — Cover/Rekap/Kurva S/Harian/Foto)`,
+    });
+    return pdfBlob;
+  }
 
-    const composer = new A4PageComposer(`Rehabilitasi — Minggu ${reh.minggu}`);
-    for (let idx = 0; idx < indices.length; idx++) {
-      const i = indices[idx];
-      if (idx > 0) composer.newPage();
-      const d = reh.days[i] || {};
-      const dt = addDays(mondayOf(reh.mulai), i);
-      composer.addBanner(
-        `LAPORAN REHABILITASI — ${HARI_NAMA[i]} (MINGGU ${reh.minggu})`,
-        `${reh.namaPekerjaan || 'Rehabilitasi'} • ${formatDisplayDateId(dt)}`,
-        [
-          ['Instansi', reh.instansi || '-'],
-          ['No. SPK', reh.nomorSpk || '-'],
-          ['Lokasi', `${reh.lokasi || '-'} (${reh.tahun || ''})`],
-          ['Nilai Kontrak', reh.nilaiKontrak || '-'],
-          ['Pengawas', reh.pengawasLapangan || reh.konsultanPengawas || '-'],
-          ['Pelaksana', reh.pelaksanaLapangan || reh.kontraktorPelaksana || '-'],
-        ],
-      );
-      composer.addSectionTitle(`Ringkasan Harian ${HARI_NAMA[i]} ${d.isLibur ? '(HARI LIBUR)' : ''}`);
-      composer.addTable(
-        ['Bagian', 'Uraian'],
-        [
-          ['Tenaga Kerja', (d.workers || []).map((w) => `${w.name}: ${w.count} org`).join(', ') || '-'],
-          ['Cuaca', `Baik: ${d.cuacaBaik || '-'} | Hujan: ${d.cuacaHujan || '-'}`],
-          ['Kegiatan', (d.activities || []).join('\n') || '-'],
-          ['Bahan', (d.materials || []).map((m) => `${m.jenis} (${m.diterima} ${m.satuan})`).join(', ') || '-'],
-          ['Alat Kerja', (d.tools || []).join(', ') || '-'],
-          ['Catatan', d.catatan || '-'],
-        ],
-        [2.4, 7.6],
-      );
-      const photos = (reh.photoLabels || [])
-        .map((lbl, si) => ({ label: lbl, src: photoSrcOf(client, 'rehab', `rehab_H${i + 1}_${si + 1}`) }))
-        .filter((x) => x.src);
-      if (photos.length) {
-        composer.addSectionTitle(`Dokumentasi Foto (${photos.length} Foto)`);
-        await composer.addPhotoGrid(photos, 2);
+  async function exportRehab(client, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, rehOverride = null, scope = 'rehab', quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    const reh = rehOverride || client.workspace.rehabilitasi;
+    const resolvePhoto = (slotId, fallbackId = '') => photoSrcOf(client, scope, slotId) || (fallbackId ? photoSrcOf(client, scope, fallbackId) : '');
+    if (mode === 'batch_3_docs') {
+      const files = [];
+      for (const pct of [0, 50, 100]) {
+        const res = await exportRehabData(reh, resolvePhoto, { mode: 'stage', dayIndex, stagePct: pct, format, modalRoot: null, quality, maxBytes, scaleFactor, silent: true });
+        if (res && res.blob) {
+          downloadBlob(res.blob, res.filename);
+          files.push(res);
+        }
+      }
+      if (modalRoot && files.length) {
+        showDownloadReadyModal(modalRoot, {
+          blob: files[files.length - 1].blob,
+          filename: files[files.length - 1].filename,
+          mimeType: files[files.length - 1].mimeType,
+          title: 'Batch 3 Dokumen (0%, 50%, 100%)',
+          summary: `3 dokumen (${files.map((f) => f.filename).join(', ')}) selesai disusun`,
+        });
+      }
+      return files;
+    }
+    return exportRehabData(reh, resolvePhoto, { mode, dayIndex, stagePct, format, modalRoot, quality, maxBytes, scaleFactor, silent });
+  }
+
+  /* ====== Helper Gambar Cover bottomCenter (menjaga stampel GPS di bawah tetap utuh — persis Android!) ====== */
+  function drawCoverBottomCenter(ctx, img, x, y, w, h) {
+    const sw0 = img.naturalWidth || img.width;
+    const sh0 = img.naturalHeight || img.height;
+    if (!sw0 || !sh0) return;
+    const sr = sw0 / sh0;
+    const tr = w / h;
+    let sx = 0, sy = 0, sw = sw0, sh = sh0;
+    if (sr > tr) {
+      sw = Math.round(sh0 * tr);
+      sx = Math.round((sw0 - sw) / 2);
+    } else if (sr < tr) {
+      sh = Math.round(sw0 / tr);
+      sy = Math.max(0, sh0 - sh); // bottomCenter!
+    }
+    ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  }
+
+  function createLandscapeCanvas(scaleFactor = 1.0) {
+    const ptW = 841.89, ptH = 595.28;
+    const s = (1240 / 595.28) * Math.max(0.55, Math.min(1.15, Number(scaleFactor) || 1.0));
+    const c = document.createElement('canvas');
+    c.width = Math.round(ptW * s);
+    c.height = Math.round(ptH * s);
+    const ctx = c.getContext('2d');
+    ctx.scale(c.width / ptW, c.height / ptH);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, ptW, ptH);
+    return { canvas: c, ctx, w: ptW, h: ptH };
+  }
+
+  function createPortraitCanvas(scaleFactor = 1.0) {
+    const ptW = 595.28, ptH = 841.89;
+    const s = (1240 / 595.28) * Math.max(0.55, Math.min(1.15, Number(scaleFactor) || 1.0));
+    const c = document.createElement('canvas');
+    c.width = Math.round(ptW * s);
+    c.height = Math.round(ptH * s);
+    const ctx = c.getContext('2d');
+    ctx.scale(c.width / ptW, c.height / ptH);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, ptW, ptH);
+    return { canvas: c, ctx, w: ptW, h: ptH };
+  }
+
+  function fmtDateShortNums(raw) {
+    const dt = global.SiteApi.parseLocalDate(raw);
+    return `${String(dt.getDate()).padStart(2, '0')}_${String(dt.getMonth() + 1).padStart(2, '0')}_${dt.getFullYear()}`;
+  }
+
+  /* ====== Modul 3: Dokumentasi Harian (A4 Landscape 3x2 16:9 bottomCenter + XLSX Asli) ====== */
+  async function exportDailyDocData(dd, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    const safePek = safeFilename(String(dd.pekerjaan || 'PEKERJAAN').toUpperCase()).slice(0, 32);
+    const fname = `DOK_HARIAN_${safePek}_${fmtDateShortNums(dd.tanggal)}`;
+
+    if (format === 'xls' || format === 'xlsx') {
+      const wb = new global.SiteZip.XlsxWorkbookBuilder();
+      const sh = wb.addSheet('HARIAN', { landscape: true, colWidths: Array(9).fill(15.66) });
+      let r = 1;
+      for (const pg of (dd.pages || [])) {
+        sh.merge(r, 0, r, 8, 'DOKUMENTASI PEKERJAAN HARIAN', 1); sh.setRowHeight(r++, 24);
+        sh.merge(r, 0, r, 1, 'PEKERJAAN', 3); sh.merge(r, 2, r, 8, dd.pekerjaan || '-', 4); sh.setRowHeight(r++, 18);
+        sh.merge(r, 0, r, 1, 'LOKASI', 3); sh.merge(r, 2, r, 8, dd.lokasi || '-', 4); sh.setRowHeight(r++, 18);
+        sh.merge(r, 0, r, 1, 'TAHUN', 3); sh.merge(r, 2, r, 8, dd.tahun || '2026', 4); sh.setRowHeight(r++, 18);
+        sh.merge(r, 0, r, 8, pg.sectionTitle || `Halaman ${pg.pageIndex}`, 5); sh.setRowHeight(r++, 20);
+        const slots = (pg.slots || []).slice(0, 6);
+        for (let rowIdx = 0; rowIdx < 2; rowIdx++) {
+          const top = r;
+          for (let k = 0; k < 10; k++) sh.setRowHeight(r + k, 17);
+          for (let colIdx = 0; colIdx < 3; colIdx++) {
+            const s = slots[rowIdx * 3 + colIdx];
+            const c0 = colIdx * 3;
+            const src = s ? resolvePhoto(s.slotId) : '';
+            sh.merge(top, c0, top + 9, c0 + 2, src ? '' : ((s && s.caption) || `Foto ${rowIdx * 3 + colIdx + 1}`), 10);
+            if (src) sh.addImage(c0, top - 1, c0 + 3, top + 9, src);
+          }
+          r += 10;
+          for (let colIdx = 0; colIdx < 3; colIdx++) {
+            const s = slots[rowIdx * 3 + colIdx];
+            const c0 = colIdx * 3;
+            sh.merge(r, c0, r, c0 + 2, (s && (s.caption || s.note)) || '', 9);
+          }
+          sh.setRowHeight(r++, 18);
+        }
+        r += 2;
+      }
+      const blob = wb.buildBlob();
+      if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi Harian (${(dd.pages || []).length} hal)`);
+    }
+
+    const canvases = [];
+    for (const pg of (dd.pages || [])) {
+      const p = createLandscapeCanvas(scaleFactor);
+      const ctx = p.ctx;
+      const M = 22;
+      const W = p.w - M * 2;
+      let y = M;
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      revitSetFont(ctx, 12.5, true);
+      ctx.fillText('DOKUMENTASI PEKERJAAN HARIAN', p.w / 2, y);
+      y += 20;
+
+      const meta = [['PEKERJAAN', dd.pekerjaan || '-'], ['LOKASI', dd.lokasi || '-'], ['TAHUN', dd.tahun || '2026']];
+      for (const [k, v] of meta) {
+        revitSetFont(ctx, 10, true);
+        drawClippedSingleLine(ctx, k, M, y + 7, 82, 'left');
+        drawClippedSingleLine(ctx, ':', M + 84, y + 7, 10, 'center');
+        revitSetFont(ctx, 10, false);
+        drawClippedSingleLine(ctx, v, M + 96, y + 7, W - 96, 'left');
+        y += 15;
+      }
+      y += 6;
+
+      // Bar sectionTitle
+      const secH = 22;
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(M, y, W, secH);
+      revitSetFont(ctx, 10, true);
+      ctx.fillStyle = '#000000';
+      drawClippedSingleLine(ctx, pg.sectionTitle || `Halaman ${pg.pageIndex}`, M + 6, y + secH / 2, W - 12, 'left');
+      y += secH;
+
+      const slots = (pg.slots || []).slice(0, 6);
+      const imgs = await Promise.all(slots.map((s) => loadImgSafe(resolvePhoto(s.slotId))));
+      const colW = W / 3;
+      const photoH = colW / (16 / 9);
+      for (let idx = 0; idx < 6; idx++) {
+        const row = Math.floor(idx / 3);
+        const col = idx % 3;
+        const cx = M + col * colW;
+        const cy = y + row * photoH;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(cx, cy, colW, photoH);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(cx, cy, colW, photoH);
+        if (imgs[idx]) {
+          drawCoverBottomCenter(ctx, imgs[idx], cx + 1, cy + 1, colW - 2, photoH - 2);
+        } else {
+          ctx.fillStyle = '#9E9E9E';
+          revitSetFont(ctx, 9, false);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(revitSafeText((slots[idx] && slots[idx].caption) || `Foto ${idx + 1}`), cx + colW / 2, cy + photoH / 2);
+        }
+      }
+      canvases.push(p.canvas);
+    }
+
+    if (format === 'print') {
+      printInPage(fname, global.SiteRehabExport.buildPrintHtmlFromCanvases(canvases));
+      return null;
+    }
+    const pdfBlob = buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
+    if (silent) return { blob: pdfBlob, filename: `${fname}.pdf`, mimeType: 'application/pdf' };
+    showDownloadReadyModal(modalRoot, {
+      blob: pdfBlob,
+      filename: `${fname}.pdf`,
+      mimeType: 'application/pdf',
+      title: fname,
+      summary: `PDF Dokumentasi Harian Landscape 3×2 (${canvases.length} halaman)`,
+    });
+    return pdfBlob;
+  }
+
+  async function exportDailyDoc(client, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    return exportDailyDocData(
+      client.workspace.dailyDoc,
+      (slotId) => photoSrcOf(client, 'daily_doc', slotId),
+      { format, modalRoot, quality, maxBytes, scaleFactor, silent },
+    );
+  }
+
+  /* ====== Modul 4: Dokumentasi 0% 50% 100% (A4 Landscape 3x2 16:9 bottomCenter + XLSX Asli) ====== */
+  async function exportP050100Data(p0, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    const hdr = (Array.isArray(p0.colHeaders) && p0.colHeaders.length === 3) ? p0.colHeaders : ['DOKUMENTASI 0%', 'DOKUMENTASI 50%', 'DOKUMENTASI 100%'];
+    const safePek = safeFilename(String(p0.pekerjaan || 'PEKERJAAN').toUpperCase()).slice(0, 32);
+    const fname = `DOK_0_50_100_${safePek}_${fmtDateShortNums(p0.tanggal)}`;
+
+    // Ratakan halaman menjadi chunk 2 titik per halaman Landscape (persis Android)
+    const pageChunks = [];
+    for (const pg of (p0.pages || [])) {
+      const titiks = pg.titiks || [];
+      for (let s = 0; s < Math.max(1, titiks.length); s += 2) {
+        pageChunks.push(titiks.slice(s, s + 2));
       }
     }
-    const pdfBlob = composer.finalizePdfBlob();
-    showDownloadReadyModal(modalRoot, {
-      blob: pdfBlob,
-      filename: `${title}.pdf`,
-      mimeType: 'application/pdf',
-      title,
-      summary: 'PDF Laporan Rehabilitasi lengkap foto lapangan',
-    });
-    return pdfBlob;
-  }
 
-  async function exportDailyDoc(client, { format = 'pdf', modalRoot = null } = {}) {
-    const dd = client.workspace.dailyDoc;
-    const { formatDisplayDateId } = global.SiteApi;
-    const title = safeFilename(`Dokumentasi_Harian_${dd.tanggal}`);
-
-    if (format === 'xls' || format === 'print') {
-      const html = (dd.pages || []).map((pg, idx) => `
-        ${idx > 0 ? '<div class="page-break"></div>' : ''}
-        <h1>DOKUMENTASI KEGIATAN HARIAN — HALAMAN ${pg.pageIndex}</h1>
-        <table class="meta"><tr><td><strong>Pekerjaan</strong></td><td>: ${esc(dd.pekerjaan)}</td><td><strong>Tanggal</strong></td><td>: ${esc(formatDisplayDateId(dd.tanggal))}</td></tr></table>
-        ${format === 'print'
-          ? `<div class="photo-grid cols3">${pg.slots.map((s, si) => {
-              const src = photoSrcOf(client, 'daily_doc', s.slotId);
-              return `<div class="pbox">${src ? `<img src="${src}" />` : '<div style="height:90px;background:#F1F5F9"></div>'}<div class="pcap">${esc(s.caption || `Foto ${si + 1}`)}</div></div>`;
-            }).join('')}</div>`
-          : `<table class="grid"><thead><tr><th>No</th><th>Slot</th><th>Keterangan</th><th>Catatan</th></tr></thead><tbody>${pg.slots.map((s, si) => `<tr><td>${si + 1}</td><td>${esc(s.slotId)}</td><td>${esc(s.caption)}</td><td>${esc(s.note)}</td></tr>`).join('')}</tbody></table>`
-        }`).join('');
-      if (format === 'xls') return downloadExcelHtml(`${title}.xls`, title, html, modalRoot);
-      printInPage(title, html);
-      return null;
-    }
-
-    const composer = new A4PageComposer(`Dokumentasi Harian — ${formatDisplayDateId(dd.tanggal)}`);
-    for (let idx = 0; idx < (dd.pages || []).length; idx++) {
-      const pg = dd.pages[idx];
-      if (idx > 0) composer.newPage();
-      composer.addBanner(
-        `DOKUMENTASI KEGIATAN HARIAN (HAL ${pg.pageIndex})`,
-        `${dd.pekerjaan || '-'} • ${formatDisplayDateId(dd.tanggal)}`,
-        [
-          ['Lokasi', `${dd.lokasi || '-'} (${dd.tahun || ''})`],
-          ['Bagian', pg.sectionTitle || '-'],
-        ],
-      );
-      const items = (pg.slots || []).map((s, si) => ({
-        label: s.caption || `Foto ${si + 1}`,
-        note: s.note || '',
-        src: photoSrcOf(client, 'daily_doc', s.slotId),
-      }));
-      await composer.addPhotoGrid(items, 2);
-    }
-    const pdfBlob = composer.finalizePdfBlob();
-    showDownloadReadyModal(modalRoot, {
-      blob: pdfBlob,
-      filename: `${title}.pdf`,
-      mimeType: 'application/pdf',
-      title,
-      summary: `PDF Dokumentasi Harian (${(dd.pages || []).length} halaman)`,
-    });
-    return pdfBlob;
-  }
-
-  async function exportP050100(client, { format = 'pdf', modalRoot = null } = {}) {
-    const p0 = client.workspace.progress050100;
-    const { formatDisplayDateId } = global.SiteApi;
-    const hdr = p0.colHeaders || ['0%', '50%', '100%'];
-    const title = safeFilename(`Dokumentasi_0_50_100_${p0.tanggal}`);
-
-    if (format === 'xls' || format === 'print') {
-      const html = (p0.pages || []).map((pg, idx) => `
-        ${idx > 0 ? '<div class="page-break"></div>' : ''}
-        <h1>DOKUMENTASI PROGRES 0% 50% 100% — HAL ${pg.pageIndex}</h1>
-        <table class="grid"><thead><tr><th>Titik</th><th>${esc(hdr[0])}</th><th>${esc(hdr[1])}</th><th>${esc(hdr[2])}</th></tr></thead>
-        <tbody>${(pg.titiks || []).map((t) => `<tr><td>${esc(t.label)}</td>${[t.slotCol1, t.slotCol2, t.slotCol3].map((sid) => {
-          const src = format === 'print' ? photoSrcOf(client, 'p050100', sid) : '';
-          return `<td>${src ? `<img src="${src}" style="width:100%;max-height:130px;object-fit:cover" />` : esc(sid)}</td>`;
-        }).join('')}</tr>`).join('')}</tbody></table>`).join('');
-      if (format === 'xls') return downloadExcelHtml(`${title}.xls`, title, html, modalRoot);
-      printInPage(title, html);
-      return null;
-    }
-
-    const composer = new A4PageComposer(`Dokumentasi 0% 50% 100% — ${formatDisplayDateId(p0.tanggal)}`);
-    for (let idx = 0; idx < (p0.pages || []).length; idx++) {
-      const pg = p0.pages[idx];
-      if (idx > 0) composer.newPage();
-      composer.addBanner(
-        `DOKUMENTASI PROGRES 0% 50% 100% (HAL ${pg.pageIndex})`,
-        `${p0.pekerjaan || '-'} • ${formatDisplayDateId(p0.tanggal)}`,
-        [['Lokasi', `${p0.lokasi || '-'} (${p0.tahun || ''})`]],
-      );
-      for (const t of (pg.titiks || [])) {
-        composer.addSectionTitle(t.label || 'Titik Pengamatan');
-        await composer.addPhotoGrid([
-          { label: hdr[0] || '0%', src: photoSrcOf(client, 'p050100', t.slotCol1) },
-          { label: hdr[1] || '50%', src: photoSrcOf(client, 'p050100', t.slotCol2) },
-          { label: hdr[2] || '100%', src: photoSrcOf(client, 'p050100', t.slotCol3) },
-        ], 3);
+    if (format === 'xls' || format === 'xlsx') {
+      const wb = new global.SiteZip.XlsxWorkbookBuilder();
+      const sh = wb.addSheet('0 50 100', { landscape: true, colWidths: Array(9).fill(15.66) });
+      let r = 1;
+      for (const chunk of pageChunks) {
+        sh.merge(r, 0, r, 8, 'DOKUMENTASI PEKERJAAN 0% 50% 100%', 1); sh.setRowHeight(r++, 24);
+        sh.merge(r, 0, r, 1, 'PEKERJAAN', 3); sh.merge(r, 2, r, 8, p0.pekerjaan || '-', 4); sh.setRowHeight(r++, 18);
+        sh.merge(r, 0, r, 1, 'LOKASI', 3); sh.merge(r, 2, r, 8, p0.lokasi || '-', 4); sh.setRowHeight(r++, 18);
+        sh.merge(r, 0, r, 1, 'TAHUN', 3); sh.merge(r, 2, r, 8, p0.tahun || '2026', 4); sh.setRowHeight(r++, 18);
+        sh.merge(r, 0, r, 2, hdr[0], 5); sh.merge(r, 3, r, 5, hdr[1], 5); sh.merge(r, 6, r, 8, hdr[2], 5); sh.setRowHeight(r++, 20);
+        for (const t of chunk) {
+          const top = r;
+          for (let k = 0; k < 10; k++) sh.setRowHeight(r + k, 17);
+          const sids = [t.slotCol1, t.slotCol2, t.slotCol3];
+          const pcts = ['0%', '50%', '100%'];
+          sids.forEach((sid, ci) => {
+            const c0 = ci * 3;
+            const src = resolvePhoto(sid);
+            sh.merge(top, c0, top + 9, c0 + 2, src ? '' : pcts[ci], 10);
+            if (src) sh.addImage(c0, top - 1, c0 + 3, top + 9, src);
+          });
+          r += 10;
+          sids.forEach((_, ci) => {
+            sh.merge(r, ci * 3, r, ci * 3 + 2, `${t.label || 'Titik'} (${pcts[ci]})`, 9);
+          });
+          sh.setRowHeight(r++, 18);
+        }
+        r += 2;
       }
+      const blob = wb.buildBlob();
+      if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi 0% 50% 100% (${pageChunks.length} hal)`);
     }
-    const pdfBlob = composer.finalizePdfBlob();
+
+    const canvases = [];
+    for (const chunk of pageChunks) {
+      const p = createLandscapeCanvas(scaleFactor);
+      const ctx = p.ctx;
+      const M = 22;
+      const W = p.w - M * 2;
+      let y = M;
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      revitSetFont(ctx, 12.5, true);
+      ctx.fillText('DOKUMENTASI PEKERJAAN 0% 50% 100%', p.w / 2, y);
+      y += 20;
+
+      const meta = [['PEKERJAAN', p0.pekerjaan || '-'], ['LOKASI', p0.lokasi || '-'], ['TAHUN', p0.tahun || '2026']];
+      for (const [k, v] of meta) {
+        revitSetFont(ctx, 10, true);
+        drawClippedSingleLine(ctx, k, M, y + 7, 82, 'left');
+        drawClippedSingleLine(ctx, ':', M + 84, y + 7, 10, 'center');
+        revitSetFont(ctx, 10, false);
+        drawClippedSingleLine(ctx, v, M + 96, y + 7, W - 96, 'left');
+        y += 15;
+      }
+      y += 6;
+
+      const colW = W / 3;
+      const hdrH = 22;
+      for (let c = 0; c < 3; c++) {
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(M + c * colW, y, colW, hdrH);
+        ctx.fillStyle = '#000000';
+        revitSetFont(ctx, 10, true);
+        drawClippedSingleLine(ctx, hdr[c], M + c * colW + 6, y + hdrH / 2, colW - 12, 'left');
+      }
+      y += hdrH;
+
+      const photoH = colW / (16 / 9);
+      const pctLabels = ['0%', '50%', '100%'];
+      for (let r = 0; r < 2; r++) {
+        const t = chunk[r];
+        const sids = t ? [t.slotCol1, t.slotCol2, t.slotCol3] : ['', '', ''];
+        const imgs = await Promise.all(sids.map((sid) => loadImgSafe(sid ? resolvePhoto(sid) : '')));
+        for (let c = 0; c < 3; c++) {
+          const cx = M + c * colW;
+          const cy = y + r * photoH;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(cx, cy, colW, photoH);
+          ctx.strokeStyle = '#000000';
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(cx, cy, colW, photoH);
+          if (imgs[c]) {
+            drawCoverBottomCenter(ctx, imgs[c], cx + 1, cy + 1, colW - 2, photoH - 2);
+          } else {
+            ctx.fillStyle = '#9E9E9E';
+            revitSetFont(ctx, 9, false);
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(pctLabels[c], cx + colW / 2, cy + photoH / 2);
+          }
+        }
+      }
+      canvases.push(p.canvas);
+    }
+
+    if (format === 'print') {
+      printInPage(fname, global.SiteRehabExport.buildPrintHtmlFromCanvases(canvases));
+      return null;
+    }
+    const pdfBlob = buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
+    if (silent) return { blob: pdfBlob, filename: `${fname}.pdf`, mimeType: 'application/pdf' };
     showDownloadReadyModal(modalRoot, {
       blob: pdfBlob,
-      filename: `${title}.pdf`,
+      filename: `${fname}.pdf`,
       mimeType: 'application/pdf',
-      title,
-      summary: 'PDF Dokumentasi 0% 50% 100%',
+      title: fname,
+      summary: `PDF Dokumentasi 0% 50% 100% Landscape 3×2 (${canvases.length} halaman)`,
     });
     return pdfBlob;
   }
 
-  async function exportCustomFree(client, cp, { format = 'pdf', modalRoot = null } = {}) {
+  async function exportP050100(client, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    return exportP050100Data(
+      client.workspace.progress050100,
+      (slotId) => photoSrcOf(client, 'p050100', slotId),
+      { format, modalRoot, quality, maxBytes, scaleFactor, silent },
+    );
+  }
+
+  /* ====== Modul 5: Program Custom (Campuran Landscape Hal 1 + Portrait Foto + XLSX Asli) ====== */
+  async function exportCustomFreeData(cp, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
     const data = cp.customData || {};
-    const cols = data.columns || [];
-    const rows = data.rows || [];
-    const scope = `custom/${cp.id}`;
-    const title = safeFilename(`Custom_${cp.name}`);
+    const cols = Array.isArray(data.columns) && data.columns.length ? data.columns : ['Uraian'];
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const labels = Array.isArray(data.photoLabels) ? data.photoLabels : [];
+    const safeNm = safeFilename(String(cp.name || 'CUSTOM').toUpperCase()).slice(0, 32);
+    const fname = `CUSTOM_${safeNm}_${fmtDateShortNums(new Date())}`;
 
-    if (format === 'xls' || format === 'print') {
-      const photos = format === 'print'
-        ? (data.photoLabels || []).map((lbl, i) => ({ lbl, src: photoSrcOf(client, scope, `custom_${cp.id}_${i + 1}`) })).filter((x) => x.src)
-        : [];
-      const html = `<h1>${esc(cp.name)}</h1>
-        <table class="grid"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead>
-        <tbody>${rows.map((r) => `<tr>${cols.map((_, ci) => `<td>${esc(r[ci] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table>
-        ${photos.length ? `<div class="photo-grid">${photos.map((p) => `<div class="pbox"><img src="${p.src}" /><div class="pcap">${esc(p.lbl)}</div></div>`).join('')}</div>` : ''}`;
-      if (format === 'xls') return downloadExcelHtml(`${title}.xls`, title, html, modalRoot);
-      printInPage(title, html);
+    if (format === 'xls' || format === 'xlsx') {
+      const wb = new global.SiteZip.XlsxWorkbookBuilder();
+      const totalCols = cols.length + 1;
+      const sh = wb.addSheet('LaporanCustom', { landscape: true, colWidths: [6, ...cols.map(() => 20)] });
+      let r = 1;
+      sh.merge(r, 0, r, totalCols - 1, String(cp.name || 'LAPORAN CUSTOM').toUpperCase(), 1); sh.setRowHeight(r++, 24);
+      sh.merge(r, 0, r, totalCols - 1, `${cp.institution || 'Program Custom'} — Minggu ke-${data.weekNumber || 1}`, 2); r++;
+      if (cp.subtitle) { sh.merge(r, 0, r, totalCols - 1, cp.subtitle, 11); r++; }
+      r++;
+      sh.setCell(r, 0, 'NO', 5);
+      cols.forEach((c, ci) => sh.setCell(r, ci + 1, c, 5));
+      sh.setRowHeight(r++, 20);
+      rows.forEach((row, ri) => {
+        sh.setCell(r, 0, ri + 1, 7);
+        cols.forEach((_, ci) => sh.setCell(r, ci + 1, (row && row[ci]) || '', 6));
+        r++;
+      });
+      if (data.notes && String(data.notes).trim()) {
+        r++;
+        sh.merge(r, 0, r, totalCols - 1, `Catatan: ${data.notes}`, 4); r++;
+      }
+      r += 2;
+      const half = Math.max(1, Math.floor(totalCols / 2));
+      sh.merge(r, 0, r, half - 1, 'Pelaksana Lapangan,', 11);
+      sh.merge(r, half, r, totalCols - 1, 'Mengetahui / Pengawas,', 11);
+      r += 4;
+      sh.merge(r, 0, r, half - 1, data.leaderName || '( ...................... )', 13);
+      sh.merge(r, half, r, totalCols - 1, data.supervisorName || '( ...................... )', 13);
+      r += 2;
+
+      if (labels.length) {
+        sh.merge(r, 0, r, totalCols - 1, `DOKUMENTASI FOTO LAPANGAN — ${String(cp.name || '').toUpperCase()}`, 1); sh.setRowHeight(r++, 22);
+        for (let k = 0; k < labels.length; k += 2) {
+          sh.merge(r, 0, r, half - 1, labels[k], 9);
+          if (k + 1 < labels.length) sh.merge(r, half, r, totalCols - 1, labels[k + 1], 9);
+          sh.setRowHeight(r++, 18);
+          const top = r;
+          for (let rr = 0; rr < 9; rr++) sh.setRowHeight(r + rr, 17);
+          const sL = resolvePhoto(`custom_${cp.id}_${k + 1}`);
+          sh.merge(top, 0, top + 8, half - 1, sL ? '' : '(Belum ada foto)', 10);
+          if (sL) sh.addImage(0, top - 1, half, top + 8, sL);
+          if (k + 1 < labels.length) {
+            const sR = resolvePhoto(`custom_${cp.id}_${k + 2}`);
+            sh.merge(top, half, top + 8, totalCols - 1, sR ? '' : '(Belum ada foto)', 10);
+            if (sR) sh.addImage(half, top - 1, totalCols, top + 8, sR);
+          }
+          r += 10;
+        }
+      }
+      const blob = wb.buildBlob();
+      if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Program Custom ${cp.name}`);
+    }
+
+    const canvases = [];
+    // Halaman 1: A4 Landscape (Tabel dengan kolom NO + Catatan bawah + 2 TTD)
+    const p1 = createLandscapeCanvas(scaleFactor);
+    const ctx = p1.ctx;
+    const M = 20;
+    const W = p1.w - M * 2;
+    let y = M;
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    revitSetFont(ctx, 13, true);
+    ctx.fillText(revitSafeText(String(cp.name || 'LAPORAN CUSTOM').toUpperCase()), p1.w / 2, y);
+    y += 18;
+    revitSetFont(ctx, 9, false);
+    ctx.fillText(revitSafeText(`${cp.institution || 'Program Custom'} - Minggu ke-${data.weekNumber || 1}`), p1.w / 2, y);
+    y += 16;
+
+    const specs = [{ fixed: 28 }, ...cols.map(() => ({ flex: 1 }))];
+    const tRows = [
+      { bg: '#D9E1F2', minHeight: 20, cells: [{ text: 'NO', bold: true, align: 'center', fontSize: 8 }, ...cols.map((c) => ({ text: c, bold: true, align: 'center', fontSize: 8 }))] },
+      ...(rows.length ? rows : [cols.map(() => '')]).map((r, ri) => ({
+        minHeight: 18,
+        cells: [{ text: String(ri + 1), align: 'center', fontSize: 8 }, ...cols.map((_, ci) => ({ text: (r && r[ci]) || '', fontSize: 8 }))],
+      })),
+    ];
+    y = drawRevitTable(ctx, M, y, W, specs, tRows, { borderWidth: 0.5 });
+
+    if (data.notes && String(data.notes).trim()) {
+      y += 10;
+      revitSetFont(ctx, 8.5, false);
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      for (const ln of wrapRevitLines(ctx, `Catatan: ${data.notes}`, W).slice(0, 4)) {
+        ctx.fillText(ln, M, y);
+        y += 11;
+      }
+    }
+
+    // 2 TTD di bagian bawah halaman 1
+    const sigY = Math.max(y + 18, p1.h - M - 88);
+    const half = W / 2;
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    revitSetFont(ctx, 8.5, false);
+    ctx.fillText('Pelaksana Lapangan,', M + half * 0.5, sigY);
+    ctx.fillText('Mengetahui / Pengawas,', M + half * 1.5, sigY);
+    const drawU = (txt, cx, uy) => {
+      const s = revitSafeText(txt || '( ...................... )');
+      revitSetFont(ctx, 8.5, true);
+      ctx.fillText(s, cx, uy);
+      const tw = ctx.measureText(s).width;
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 0.6;
+      ctx.beginPath(); ctx.moveTo(cx - tw / 2, uy + 9.2); ctx.lineTo(cx + tw / 2, uy + 9.2); ctx.stroke();
+    };
+    drawU(data.leaderName, M + half * 0.5, sigY + 56);
+    drawU(data.supervisorName, M + half * 1.5, sigY + 56);
+    canvases.push(p1.canvas);
+
+    // Halaman 2+: A4 Portrait (6 slot foto per halaman = 2x3, contain, #D9E1F2 label atas)
+    if (labels.length) {
+      const PER = 6;
+      for (let start = 0; start < labels.length; start += PER) {
+        const chunk = labels.slice(start, start + PER);
+        const imgs = await Promise.all(chunk.map((_, idx) => loadImgSafe(resolvePhoto(`custom_${cp.id}_${start + idx + 1}`))));
+        const pg = createPortraitCanvas(scaleFactor);
+        const pctx = pg.ctx;
+        let py = M;
+        pctx.fillStyle = '#000000';
+        pctx.textAlign = 'center';
+        pctx.textBaseline = 'top';
+        revitSetFont(pctx, 11, true);
+        pctx.fillText(revitSafeText(`DOKUMENTASI FOTO - ${String(cp.name || '').toUpperCase()}`), pg.w / 2, py);
+        py += 20;
+        const pW = pg.w - M * 2;
+        const gap = 10;
+        const cardW = (pW - gap) / 2;
+        const barH = 18;
+        const photoH = cardW / 1.5;
+
+        for (let i = 0; i < chunk.length; i++) {
+          const row = Math.floor(i / 2);
+          const col = i % 2;
+          const cx = M + col * (cardW + gap);
+          const cy = py + row * (barH + photoH + 10);
+          pctx.fillStyle = '#D9E1F2';
+          pctx.fillRect(cx, cy, cardW, barH);
+          pctx.strokeStyle = '#000000';
+          pctx.lineWidth = 0.6;
+          pctx.strokeRect(cx, cy, cardW, barH);
+          pctx.fillStyle = '#000000';
+          revitSetFont(pctx, 7.5, true);
+          drawClippedSingleLine(pctx, chunk[i], cx + 5, cy + barH / 2, cardW - 10, 'left');
+          const imgY = cy + barH;
+          pctx.fillStyle = '#FFFFFF';
+          pctx.fillRect(cx, imgY, cardW, photoH);
+          pctx.strokeRect(cx, imgY, cardW, photoH);
+          if (imgs[i]) {
+            const rFit = Math.min((cardW - 4) / imgs[i].naturalWidth, (photoH - 4) / imgs[i].naturalHeight);
+            const dw = imgs[i].naturalWidth * rFit;
+            const dh = imgs[i].naturalHeight * rFit;
+            pctx.drawImage(imgs[i], cx + (cardW - dw) / 2, imgY + (photoH - dh) / 2, dw, dh);
+          } else {
+            pctx.fillStyle = '#9E9E9E';
+            revitSetFont(pctx, 8, false);
+            pctx.textAlign = 'center';
+            pctx.textBaseline = 'middle';
+            pctx.fillText('(Belum ada foto)', cx + cardW / 2, imgY + photoH / 2);
+          }
+        }
+        canvases.push(pg.canvas);
+      }
+    }
+
+    if (format === 'print') {
+      printInPage(fname, global.SiteRehabExport.buildPrintHtmlFromCanvases(canvases));
       return null;
     }
-
-    const composer = new A4PageComposer(cp.name);
-    composer.addBanner(cp.name, cp.institution || 'Program Custom', [
-      ['Minggu Ke', String(data.weekNumber || 1)],
-      ['Catatan', data.notes || '-'],
-    ]);
-    if (cols.length) composer.addTable(cols, rows.map((r) => cols.map((_, ci) => r[ci] || '')));
-    const photos = (data.photoLabels || [])
-      .map((lbl, i) => ({ label: lbl, src: photoSrcOf(client, scope, `custom_${cp.id}_${i + 1}`) }))
-      .filter((x) => x.src);
-    if (photos.length) {
-      composer.addSectionTitle(`Dokumentasi Foto (${photos.length})`);
-      await composer.addPhotoGrid(photos, 2);
-    }
-    await composer.addSignatures('Ketua / Pelaksana', data.leaderName, '', 'Pengawas', data.supervisorName, '');
-    const pdfBlob = composer.finalizePdfBlob();
+    const pdfBlob = buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
+    if (silent) return { blob: pdfBlob, filename: `${fname}.pdf`, mimeType: 'application/pdf' };
     showDownloadReadyModal(modalRoot, {
       blob: pdfBlob,
-      filename: `${title}.pdf`,
+      filename: `${fname}.pdf`,
       mimeType: 'application/pdf',
-      title,
-      summary: `PDF Program Custom ${cp.name}`,
+      title: fname,
+      summary: `PDF Program Custom ${cp.name} (${canvases.length} halaman)`,
     });
     return pdfBlob;
   }
 
-  /** Ekspor laporan kiriman dari Panel Admin ke PDF asli / Excel. */
-  async function exportAdminSubmission(sub, { format = 'pdf', modalRoot = null, client = null } = {}) {
-    const thumbs = (sub && sub.payloadJson && sub.payloadJson.photoThumbnails) || {};
-    const isRevit = sub &&
-      (sub.programType === 'revitalisasi' || String(sub.programName || '').toLowerCase() === 'revitalisasi') &&
-      sub.payloadJson &&
-      Array.isArray(sub.payloadJson.days);
+  async function exportCustomFree(client, cp, opts = {}) {
+    const scope = `custom/${cp.id}`;
+    if (cp.templateType === 'revitalisasi' && cp.revitalisasiData) {
+      return exportRevitalisasi(client, null, { ...opts, revOverride: cp.revitalisasiData, scope });
+    }
+    if (cp.templateType === 'rehabilitasi' && cp.rehabilitasiData) {
+      return exportRehab(client, { ...opts, rehOverride: cp.rehabilitasiData, scope });
+    }
+    return exportCustomFreeData(cp, (slotId) => photoSrcOf(client, scope, slotId), opts);
+  }
 
-    if (isRevit) {
-      const rev = {
-        ...sub.payloadJson,
-        minggu: sub.payloadJson.minggu != null ? sub.payloadJson.minggu : (sub.weekNumber || 1),
-      };
-      const idMatch = /_H([1-7])(?:$|_)/i.exec(String(sub.id || ''));
-      const dayIndex = idMatch ? Number(idMatch[1]) - 1 : null;
-      const toSrc = (raw) => {
-        if (!raw || typeof raw !== 'string') return '';
-        return raw.startsWith('data:') ? raw : `data:image/jpeg;base64,${raw}`;
-      };
-      const resolvePhoto = (slotId) => toSrc(
-        thumbs[slotId] || thumbs[`${slotId}.jpg`] || thumbs[`${slotId}.png`] || '',
-      );
-      const ttdK = rev.sigKetuaMode === 'custom' ? resolvePhoto('ttd_ketua') : '';
-      const ttdP = rev.sigPengawasMode === 'custom' ? resolvePhoto('ttd_pengawas') : '';
-      const cfg = client && client.revitConfig ? client.revitConfig : null;
-      return exportRevitalisasiData(
-        rev,
-        (i) => resolveRevitSlotsFromData(rev, cfg, i),
-        resolvePhoto,
-        ttdK,
-        ttdP,
-        { dayIndex, format, modalRoot },
-      );
+  /* ====== Headless Builder untuk Auto-Upload XLSX + PDF saat Kirim ke Admin (reportFileUrls) ====== */
+  async function buildSubmissionDocumentBlobs(client, { programType, customProgramId = null, singleDayIndex = null, isRehabProgress = false } = {}) {
+    const out = [];
+    const common = { silent: true, quality: 0.80, maxBytes: 4.5 * 1024 * 1024, scaleFactor: 0.85 };
+    try {
+      if (programType === 'dok_harian') {
+        out.push(await exportDailyDoc(client, { ...common, format: 'xlsx' }));
+        out.push(await exportDailyDoc(client, { ...common, format: 'pdf' }));
+      } else if (programType === '0_50_100') {
+        out.push(await exportP050100(client, { ...common, format: 'xlsx' }));
+        out.push(await exportP050100(client, { ...common, format: 'pdf' }));
+      } else if (programType === 'rehabilitasi') {
+        const mode = isRehabProgress ? '0_50_100' : (singleDayIndex != null ? 'day' : 'weekly');
+        out.push(await exportRehab(client, { ...common, mode, dayIndex: singleDayIndex, format: 'xlsx' }));
+        out.push(await exportRehab(client, { ...common, mode, dayIndex: singleDayIndex, format: 'pdf' }));
+      } else if (programType === 'custom' && customProgramId) {
+        const cp = ((client.workspace.extras && client.workspace.extras.customPrograms) || []).find((x) => x.id === customProgramId);
+        if (cp) {
+          out.push(await exportCustomFree(client, cp, { ...common, dayIndex: singleDayIndex, format: 'xlsx' }));
+          out.push(await exportCustomFree(client, cp, { ...common, dayIndex: singleDayIndex, format: 'pdf' }));
+        }
+      } else {
+        out.push(await exportRevitalisasi(client, null, { ...common, dayIndex: singleDayIndex, format: 'xlsx' }));
+        out.push(await exportRevitalisasi(client, null, { ...common, dayIndex: singleDayIndex, format: 'pdf' }));
+      }
+    } catch (err) {
+      if (typeof console !== 'undefined' && console.error) console.error('buildSubmissionDocumentBlobs error:', err);
+      out._lastError = String(err && err.stack ? err.stack : err);
+    }
+    const filtered = out.filter((x) => x && x.blob && x.filename);
+    if (out._lastError) filtered._lastError = out._lastError;
+    return filtered;
+  }
+
+  /* ====== Ekspor Kiriman Admin — Dispatch SEMUA 5 Modul + Auto-Download Foto HD Drive ====== */
+  async function exportAdminSubmission(sub, { format = 'pdf', modalRoot = null, client = null, onStatus = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0 } = {}) {
+    const thumbs = (sub && sub.payloadJson && sub.payloadJson.photoThumbnails) || {};
+    const driveMap = (sub && sub.photoDriveMap) || {};
+    const hdMap = {};
+
+    // Unduh foto HD yang ada di Drive sebelum menyusun PDF/XLSX (persis Android downloadSubmissionPhotosToTemp)
+    if (client && typeof client.downloadPhotoFromDrive === 'function') {
+      const driveEntries = Object.entries(driveMap).filter(([k, fid]) => fid && !global.SiteApi.isSidecarPhotoKey(k));
+      for (let i = 0; i < driveEntries.length; i++) {
+        const [k, fid] = driveEntries[i];
+        const sid = k.replace(/\.(jpe?g|png)$/i, '');
+        if (onStatus) onStatus(`Mengunduh foto HD ${i + 1}/${driveEntries.length} dari Google Drive...`);
+        try {
+          const dataUrl = await client.downloadPhotoFromDrive(fid);
+          if (dataUrl) hdMap[sid] = dataUrl;
+        } catch (_) {}
+      }
     }
 
+    const toSrc = (raw) => {
+      if (!raw || typeof raw !== 'string') return '';
+      return raw.startsWith('data:') ? raw : `data:image/jpeg;base64,${raw}`;
+    };
+    const resolvePhoto = (slotId) => hdMap[slotId] || toSrc(thumbs[slotId] || thumbs[`${slotId}.jpg`] || thumbs[`${slotId}.png`] || '');
+    const p = sub && sub.payloadJson;
+    const pType = String((sub && sub.programType) || '').toLowerCase();
+
+    if (p && typeof p === 'object') {
+      if (pType === 'dok_harian' && Array.isArray(p.pages)) {
+        return exportDailyDocData(p, resolvePhoto, { format, modalRoot, quality, maxBytes, scaleFactor });
+      }
+      if (pType === '0_50_100' && Array.isArray(p.pages)) {
+        return exportP050100Data(p, resolvePhoto, { format, modalRoot, quality, maxBytes, scaleFactor });
+      }
+      if (pType === 'rehabilitasi' && (Array.isArray(p.days) || Array.isArray(p.sections))) {
+        const isProg = /progres_0_50_100/i.test(String(sub.id || '')) || /progres fisik 0%/i.test(String(sub.programName || ''));
+        const idMatch = /_H([1-7])(?:$|_)/i.exec(String(sub.id || ''));
+        const dayIndex = idMatch ? Number(idMatch[1]) - 1 : null;
+        const mode = isProg ? '0_50_100' : (dayIndex != null ? 'day' : 'weekly');
+        return exportRehabData(p, resolvePhoto, { mode, dayIndex, format, modalRoot, quality, maxBytes, scaleFactor });
+      }
+      if (pType === 'custom') {
+        if (p.templateType === 'revitalisasi' && p.revitalisasiData) {
+          const rev = p.revitalisasiData;
+          const { ttdK, ttdP } = resolveRevitSignatures(rev, resolvePhoto);
+          return exportRevitalisasiData(rev, (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i), resolvePhoto, ttdK, ttdP, { format, modalRoot, quality, maxBytes });
+        }
+        if (p.templateType === 'rehabilitasi' && p.rehabilitasiData) {
+          return exportRehabData(p.rehabilitasiData, resolvePhoto, { mode: 'weekly', format, modalRoot, quality, maxBytes, scaleFactor });
+        }
+        if (p.customData) {
+          return exportCustomFreeData(p, resolvePhoto, { format, modalRoot, quality, maxBytes, scaleFactor });
+        }
+      }
+      if ((pType === 'revitalisasi' || String(sub.programName || '').toLowerCase() === 'revitalisasi') && Array.isArray(p.days)) {
+        const rev = { ...p, minggu: p.minggu != null ? p.minggu : (sub.weekNumber || 1) };
+        const idMatch = /_H([1-7])(?:$|_)/i.exec(String(sub.id || ''));
+        const dayIndex = idMatch ? Number(idMatch[1]) - 1 : null;
+        const { ttdK, ttdP } = resolveRevitSignatures(rev, resolvePhoto);
+        return exportRevitalisasiData(rev, (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i), resolvePhoto, ttdK, ttdP, { dayIndex, format, modalRoot, quality, maxBytes });
+      }
+    }
+
+    // Fallback untuk kiriman lama tanpa payload lengkap
     const title = safeFilename(`Laporan_${sub.username || 'user'}_${sub.programType || 'proyek'}_M${sub.weekNumber || 1}`);
-    const keys = Object.keys(thumbs);
-    if (format === 'xls') {
-      const html = `<h1>${esc(sub.title || sub.programName)}</h1>
-        <table class="grid">
-          <tr><th>Pelaksana</th><td>${esc(sub.displayName || sub.username)} (@${esc(sub.username)})</td></tr>
-          <tr><th>Program</th><td>${esc(sub.programName || sub.programType)}</td></tr>
-          <tr><th>Minggu</th><td>${esc(sub.weekNumber || 1)}</td></tr>
-          <tr><th>Perangkat</th><td>${esc(sub.deviceName || sub.deviceId || '-')}</td></tr>
-          <tr><th>Ringkasan</th><td>${esc(sub.summary || '-')}</td></tr>
-          <tr><th>Jumlah Foto</th><td>${keys.length}</td></tr>
-        </table>`;
-      return downloadExcelHtml(`${title}.xls`, title, html, modalRoot);
+    const keys = Array.from(new Set([...Object.keys(hdMap), ...Object.keys(thumbs)])).filter((k) => !global.SiteApi.isSidecarPhotoKey(k));
+    if (format === 'xls' || format === 'xlsx') {
+      const wb = new global.SiteZip.XlsxWorkbookBuilder();
+      const sh = wb.addSheet('Laporan', { colWidths: [20, 46] });
+      sh.merge(1, 0, 1, 1, sub.title || sub.programName || 'Laporan', 1);
+      [['Pelaksana', `${sub.displayName || sub.username} (@${sub.username})`], ['Program', sub.programName || sub.programType], ['Minggu', String(sub.weekNumber || 1)], ['Perangkat', sub.deviceName || '-'], ['Ringkasan', sub.summary || '-']].forEach(([k, v], idx) => {
+        sh.setCell(3 + idx, 0, k, 3); sh.setCell(3 + idx, 1, v, 4);
+      });
+      return showXlsxReadyModal(modalRoot, wb.buildBlob(), `${title}.xlsx`, title, `Excel Kiriman Admin (${keys.length} foto)`);
     }
     const composer = new A4PageComposer(`Admin — ${sub.title || sub.programName}`);
-    composer.addBanner(
-      sub.title || sub.programName || 'Laporan Masuk',
-      `${sub.displayName || sub.username} (@${sub.username}) • Minggu ${sub.weekNumber || 1}`,
-      [
-        ['Program', sub.programName || sub.programType || '-'],
-        ['Perangkat', sub.deviceName || sub.deviceId || '-'],
-        ['Ringkasan', sub.summary || '-'],
-        ['Diperbarui', String(sub.updatedAt || '').slice(0, 16).replace('T', ' ')],
-      ],
-    );
+    composer.addBanner(sub.title || sub.programName || 'Laporan Masuk', `${sub.displayName || sub.username} (@${sub.username}) • Minggu ${sub.weekNumber || 1}`, [
+      ['Program', sub.programName || sub.programType || '-'],
+      ['Perangkat', sub.deviceName || sub.deviceId || '-'],
+      ['Ringkasan', sub.summary || '-'],
+      ['Diperbarui', String(sub.updatedAt || '').slice(0, 16).replace('T', ' ')],
+    ]);
     if (keys.length) {
       composer.addSectionTitle(`Lampiran Foto (${keys.length})`);
-      await composer.addPhotoGrid(
-        keys.map((k) => ({ label: k, src: `data:image/jpeg;base64,${thumbs[k]}` })),
-        2,
-      );
+      await composer.addPhotoGrid(keys.map((k) => ({ label: k, src: resolvePhoto(k) })), 2);
     }
     const pdfBlob = composer.finalizePdfBlob();
-    showDownloadReadyModal(modalRoot, {
-      blob: pdfBlob,
-      filename: `${title}.pdf`,
-      mimeType: 'application/pdf',
-      title,
-      summary: `PDF Kiriman Admin (${keys.length} foto)`,
-    });
+    if (format === 'print') {
+      printInPage(title, global.SiteRehabExport.buildPrintHtmlFromCanvases(composer.canvases));
+      return null;
+    }
+    showDownloadReadyModal(modalRoot, { blob: pdfBlob, filename: `${title}.pdf`, mimeType: 'application/pdf', title, summary: `PDF Kiriman Admin (${keys.length} foto)` });
     return pdfBlob;
   }
 
   /**
-   * Modal pilihan Ekspor Excel / PDF yang seragam di seluruh modul (persis Android export_ui.dart).
+   * Gerbang Konfirmasi Kelengkapan Revitalisasi sebelum ekspor (persis `_confirmIncomplete` di lib/main.dart:289-360).
    */
-  function openExportModal({ modalRoot, title, showDayOption = false, dayLabel = 'Hari Ini', onRun }) {
-    let scopeMode = showDayOption ? 'day' : 'all';
-
+  function confirmRevitIncompleteModal({ modalRoot, rev, getDaySummary, dayIndex = null, onProceed }) {
+    const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
+    const mulai = mondayOf((rev && rev.mulai) || new Date());
+    const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
+    const incomplete = [];
+    for (const i of indices) {
+      const s = getDaySummary(i);
+      if (s && s.warnings && s.warnings.length) {
+        incomplete.push({ dayIdx: i, date: addDays(mulai, i), warnings: s.warnings });
+      }
+    }
+    if (!incomplete.length || !modalRoot) {
+      onProceed();
+      return;
+    }
     modalRoot.innerHTML = `
       <div class="modal-backdrop">
         <div class="modal-card">
+          <div class="row">
+            <span style="color:#D97706">${global.SiteIcons ? global.SiteIcons.svg('warn', 24) : '⚠️'}</span>
+            <strong style="font-size:16px">Ringkasan Kelengkapan</strong>
+          </div>
+          <div style="font-size:13px;font-weight:600">Beberapa hari memiliki data yang belum lengkap:</div>
+          <div class="stack" style="gap:6px;max-height:42dvh;overflow-y:auto">
+            ${incomplete.map((it) => `
+              <div class="list-item" style="flex-direction:column;align-items:flex-start;gap:2px;background:#FFFBEB;border-color:#FDE68A">
+                <strong style="font-size:13px">• ${esc(HARI_NAMA[it.dayIdx])} (${esc(revitFmtDateLong(it.date))})</strong>
+                <div style="font-size:12px;color:#92400E">${esc(it.warnings.join(', '))}</div>
+              </div>`).join('')}
+          </div>
+          <div class="row">
+            <button id="inc-cancel" class="btn btn-outline" style="flex:1">Batal</button>
+            <button id="inc-go" class="btn btn-primary" style="flex:1">Tetap Lanjut</button>
+          </div>
+        </div>
+      </div>`;
+    modalRoot.querySelector('#inc-cancel').onclick = () => { modalRoot.innerHTML = ''; };
+    modalRoot.querySelector('#inc-go').onclick = () => { modalRoot.innerHTML = ''; onProceed(); };
+  }
+
+  /**
+   * Modal Pilihan Ekspor Mode Canva (persis Android lib/export_ui.dart):
+   * - Chip Cakupan / Halaman (`scopeOptions` fleksibel atau `showDayOption` lama)
+   * - Preset Kualitas: Kecil (50%, maks 5 MB), Sedang (75%, maks 5 MB), HD Cetak (100%, bebas)
+   * - Batas Ukuran Berkas: Maks 5 MB / Maks 10 MB / Bebas
+   * - Slider Skala 40%–100% + estimasi ukuran & jumlah foto
+   */
+  function openExportModal({ modalRoot, title, subtitle = '', photoCount = 0, showDayOption = false, dayLabel = 'Hari Ini', scopeOptions = null, scopes: scopesAlias = null, initialScope = null, onRun }) {
+    const optList = Array.isArray(scopeOptions) && scopeOptions.length ? scopeOptions : scopesAlias;
+    const scopes = Array.isArray(optList) && optList.length
+      ? optList
+      : (showDayOption
+          ? [{ id: 'day', label: `${dayLabel} Saja`, photoCount }, { id: 'all', label: '1 Minggu Penuh (H1–H7)', photoCount }]
+          : [{ id: 'all', label: 'Semua Halaman', photoCount }]);
+    let scopeMode = initialScope || scopes[0].id;
+    let preset = 'sedang'; // 'kecil' | 'sedang' | 'hd'
+    let scalePct = 85;
+    let maxMb = 5; // 5 | 10 | 0 (bebas)
+
+    const calcQuality = () => Math.max(0.55, Math.min(0.95, 0.48 + (scalePct / 100) * 0.45));
+    const activePhotoCount = () => {
+      const s = scopes.find((x) => x.id === scopeMode);
+      return (s && typeof s.photoCount === 'number') ? s.photoCount : photoCount;
+    };
+
+    function renderReadout() {
+      const q = Math.round(calcQuality() * 100);
+      const pc = activePhotoCount();
+      const px = Math.round(1240 * (scalePct / 100));
+      const estPdfMb = Math.max(0.2, ((pc * 0.14 + 0.3) * (scalePct / 100) * (q / 90))).toFixed(1);
+      const estXlsMb = Math.max(0.1, ((pc * 0.11 + 0.1) * (scalePct / 100))).toFixed(1);
+      const ro = modalRoot.querySelector('#exp-readout');
+      if (ro) {
+        ro.innerHTML = `Skala: <strong>${scalePct}%</strong> (${px}px) • Kualitas JPEG <strong>${q}%</strong> • <strong>${pc} foto</strong><br/>Est. Excel ~${estXlsMb} MB | PDF ~${estPdfMb} MB${maxMb ? ` (batas maks ${maxMb} MB)` : ' (tanpa batas)'}`;
+      }
+      const sl = modalRoot.querySelector('#exp-scale');
+      if (sl) sl.value = String(scalePct);
+      modalRoot.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-preset') === preset));
+      modalRoot.querySelectorAll('[data-cap]').forEach((b) => b.classList.toggle('active', Number(b.getAttribute('data-cap')) === maxMb));
+    }
+
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card" style="max-width:520px">
           <div class="row-between">
-            <strong style="font-size:16px">📥 Ekspor Excel / PDF</strong>
+            <strong style="font-size:16px">Ekspor Excel (.xlsx) &amp; PDF</strong>
             <button id="exp-close" class="btn btn-soft btn-sm">Tutup</button>
           </div>
-          <div class="muted">${esc(title)}</div>
-          ${showDayOption ? `
-            <div class="tabs">
-              <button class="tab-btn active" data-escp="day">${esc(dayLabel)} Saja</button>
-              <button class="tab-btn" data-escp="all">1 Minggu Penuh (H1–H7)</button>
+          <div class="muted">${esc(title)}${subtitle ? ` • ${esc(subtitle)}` : ''}</div>
+
+          ${scopes.length > 1 ? `
+            <div class="field">
+              <label>Pilih Bagian / Halaman</label>
+              <div class="period-strip">
+                ${scopes.map((sc) => `
+                  <button type="button" class="period-pill ${sc.id === scopeMode ? 'active' : ''}" data-escp="${esc(sc.id)}">
+                    ${esc(sc.label)}${typeof sc.photoCount === 'number' ? ` (${sc.photoCount} foto)` : ''}
+                  </button>`).join('')}
+              </div>
             </div>` : ''}
-          <div class="stack">
-            <button id="exp-pdf" class="btn btn-primary btn-block">📄 Unduh PDF Asli (.pdf — Foto + TTD)</button>
-            <button id="exp-xls" class="btn btn-success btn-block">📊 Unduh Excel (.xls)</button>
-            <button id="exp-print" class="btn btn-outline btn-block">🖨️ Cetak Langsung / AirPrint Safari</button>
+
+          <div class="field">
+            <label>Preset Kualitas (Mode Canva)</label>
+            <div class="tabs">
+              <button type="button" class="tab-btn" data-preset="kecil">Kecil (Hemat)</button>
+              <button type="button" class="tab-btn active" data-preset="sedang">Sedang (Standar)</button>
+              <button type="button" class="tab-btn" data-preset="hd">HD Cetak</button>
+            </div>
           </div>
-          <div id="exp-busy" class="row hidden"><span class="spinner spinner-dark"></span><span>Menyusun berkas laporan...</span></div>
+
+          <div class="field">
+            <label>Batas Ukuran File PDF</label>
+            <div class="tabs">
+              <button type="button" class="tab-btn active" data-cap="5">Maks 5 MB</button>
+              <button type="button" class="tab-btn" data-cap="10">Maks 10 MB</button>
+              <button type="button" class="tab-btn" data-cap="0">Bebas</button>
+            </div>
+          </div>
+
+          <div class="card" style="background:#F8FAFC;padding:10px">
+            <input id="exp-scale" type="range" min="40" max="100" step="5" value="85" style="width:100%" />
+            <div id="exp-readout" class="muted" style="font-size:12px;margin-top:4px"></div>
+          </div>
+
+          <div class="stack">
+            <button id="exp-pdf" class="btn btn-primary btn-block">Unduh PDF Asli (.pdf — Foto + TTD)</button>
+            <button id="exp-xls" class="btn btn-success btn-block">Unduh Excel Asli (.xlsx — Multi-Sheet + Foto)</button>
+            <button id="exp-print" class="btn btn-outline btn-block">Cetak Langsung / AirPrint Safari</button>
+          </div>
+          <div id="exp-busy" class="row hidden"><span class="spinner spinner-dark"></span><span id="exp-busy-txt">Menyusun berkas laporan...</span></div>
         </div>
       </div>`;
 
+    renderReadout();
     modalRoot.querySelector('#exp-close').onclick = () => { modalRoot.innerHTML = ''; };
     modalRoot.querySelectorAll('[data-escp]').forEach((b) => {
       b.onclick = () => {
         scopeMode = b.getAttribute('data-escp');
         modalRoot.querySelectorAll('[data-escp]').forEach((x) => x.classList.toggle('active', x === b));
+        renderReadout();
       };
     });
+    modalRoot.querySelectorAll('[data-preset]').forEach((b) => {
+      b.onclick = () => {
+        preset = b.getAttribute('data-preset');
+        if (preset === 'kecil') { scalePct = 55; maxMb = 5; }
+        else if (preset === 'sedang') { scalePct = 85; maxMb = 5; }
+        else { scalePct = 100; maxMb = 0; }
+        renderReadout();
+      };
+    });
+    modalRoot.querySelectorAll('[data-cap]').forEach((b) => {
+      b.onclick = () => { maxMb = Number(b.getAttribute('data-cap')); renderReadout(); };
+    });
+    modalRoot.querySelector('#exp-scale').oninput = (e) => {
+      scalePct = Number(e.target.value || 85);
+      renderReadout();
+    };
 
     const trigger = async (format) => {
       const busy = modalRoot.querySelector('#exp-busy');
       if (busy) busy.classList.remove('hidden');
       try {
         if (format === 'print') modalRoot.innerHTML = '';
-        await onRun({ format, scopeMode });
+        await onRun({
+          format,
+          scopeMode,
+          quality: calcQuality(),
+          scaleFactor: Math.max(0.55, scalePct / 100),
+          maxBytes: maxMb > 0 ? maxMb * 1024 * 1024 : null,
+        });
       } catch (e) {
         if (busy) busy.classList.add('hidden');
         alert(`Gagal mengekspor laporan: ${e && e.message ? e.message : e}`);
@@ -1979,7 +2678,7 @@
     };
 
     modalRoot.querySelector('#exp-pdf').onclick = () => trigger('pdf');
-    modalRoot.querySelector('#exp-xls').onclick = () => trigger('xls');
+    modalRoot.querySelector('#exp-xls').onclick = () => trigger('xlsx');
     modalRoot.querySelector('#exp-print').onclick = () => trigger('print');
   }
 
@@ -1991,11 +2690,16 @@
     downloadExcelHtml,
     downloadBlob,
     openExportModal,
+    confirmRevitIncompleteModal,
     exportRevitalisasi,
     exportRehab,
     exportDailyDoc,
     exportP050100,
     exportCustomFree,
     exportAdminSubmission,
+    buildSubmissionDocumentBlobs,
+    resolveRevitSlotsFromData,
+    resolveRevitSignatures,
+    revitExportFilename,
   };
 })(window);

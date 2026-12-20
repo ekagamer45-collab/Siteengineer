@@ -43,12 +43,12 @@
         { id: 'r_k2', name: 'RUANG KELAS 2', views: ['(TAMPAK DEPAN)', '(TAMPAK SAMPING)', '(TAMPAK BELAKANG)', '(TAMPAK DALAM)'] },
         { id: 'r_k3', name: 'RUANG KELAS 3', views: ['(TAMPAK DEPAN)', '(TAMPAK SAMPING)', '(TAMPAK BELAKANG)', '(TAMPAK DALAM)'] },
         { id: 'r_kantor', name: 'KANTOR & RUANG GURU', views: ['(TAMPAK DEPAN)', '(TAMPAK SAMPING)', '(TAMPAK BELAKANG)', '(TAMPAK DALAM)'] },
-        { id: 'r_toilet', name: 'TOILET & SANITASI', views: ['(TAMPAK DEPAN)', '(TAMPAK DALAM) – foto 1', '(TAMPAK DALAM) – foto 2'] },
+        { id: 'r_toilet', name: 'TOILET', views: ['(TAMPAK DEPAN)', '(TAMPAK SAMPING)', '(TAMPAK DALAM) – foto 1', '(TAMPAK DALAM) – foto 2'] },
       ],
     },
     {
       id: 'preset_revit_smp',
-      name: 'SMP Standar (8 Ruang)',
+      name: 'SMP / MTs Standar (8 Ruang)',
       description: 'Kelas 7-9, Lab Komputer, Lab IPA, Perpustakaan, Kantor, Toilet',
       rooms: [
         { id: 'r_k7', name: 'RUANG KELAS 7', views: ['(TAMPAK DEPAN)', '(TAMPAK SAMPING)', '(TAMPAK BELAKANG)', '(TAMPAK DALAM)'] },
@@ -132,15 +132,213 @@
       return new Date(raw.getFullYear(), raw.getMonth(), raw.getDate());
     }
     if (typeof raw === 'string' && raw.trim()) {
-      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
+      const cleaned = raw.trim().replace(/^W_/i, '');
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(cleaned);
       if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-      const parsed = new Date(raw.trim());
+      const parsed = new Date(cleaned);
       if (!Number.isNaN(parsed.getTime())) {
         return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
       }
     }
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+
+  function canonicalWeekKey(d) {
+    return `W_${dateKeyLocal(mondayOf(d))}`;
+  }
+
+  const BULAN_SINGKAT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+  function formatShortDateId(d) {
+    const dt = parseLocalDate(d);
+    return `${dt.getDate()} ${BULAN_SINGKAT[dt.getMonth()]} ${dt.getFullYear()}`;
+  }
+
+  function formatWeekRangeId(mondayDate) {
+    const start = mondayOf(mondayDate);
+    const end = addDays(start, 6);
+    if (start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear()) {
+      return `${start.getDate()}–${end.getDate()} ${BULAN_SINGKAT[end.getMonth()]} ${end.getFullYear()}`;
+    }
+    if (start.getFullYear() === end.getFullYear()) {
+      return `${start.getDate()} ${BULAN_SINGKAT[start.getMonth()]}–${end.getDate()} ${BULAN_SINGKAT[end.getMonth()]} ${end.getFullYear()}`;
+    }
+    return `${formatShortDateId(start)}–${formatShortDateId(end)}`;
+  }
+
+  function normalizeAppsScriptUrl(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return '';
+    s = s.replace(/\/macros\/u\/\d+\/s\//i, '/macros/s/');
+    return s;
+  }
+
+  function parseCloudBundleText(text) {
+    const raw = String(text || '').trim();
+    const out = { appsScriptUrl: '', firebaseDbUrl: '', firebaseAuthToken: '' };
+    if (!raw) return out;
+    const lines = raw.split(/\r?\n/);
+    for (const ln of lines) {
+      const t = ln.trim();
+      if (/^SHEET_URL\s*=/i.test(t)) out.appsScriptUrl = normalizeAppsScriptUrl(t.replace(/^SHEET_URL\s*=\s*/i, ''));
+      else if (/^FIREBASE_URL\s*=/i.test(t)) out.firebaseDbUrl = t.replace(/^FIREBASE_URL\s*=\s*/i, '').trim().replace(/\/+$/, '');
+      else if (/^FIREBASE_AUTH\s*=/i.test(t)) out.firebaseAuthToken = t.replace(/^FIREBASE_AUTH\s*=\s*/i, '').trim();
+    }
+    if (!out.appsScriptUrl && !out.firebaseDbUrl && /^https?:\/\//i.test(raw)) {
+      if (raw.includes('script.google.com')) out.appsScriptUrl = normalizeAppsScriptUrl(raw);
+      else if (raw.includes('firebaseio.com') || raw.includes('firebasedatabase.app')) out.firebaseDbUrl = raw.replace(/\/+$/, '');
+    }
+    return out;
+  }
+
+  function isSidecarPhotoKey(key) {
+    return /\.hd_\d+/i.test(String(key || ''));
+  }
+
+  function isAllowedProgram(user, key) {
+    if (!user) return false;
+    const role = String(user.role || 'user').toLowerCase();
+    if (role === 'admin' || role === 'superadmin') return true;
+    const allowed = Array.isArray(user.allowedPrograms) ? user.allowedPrograms : ['revitalisasi', 'rehabilitasi', 'custom'];
+    if (allowed.includes('all') || allowed.includes(key)) return true;
+    if ((key === 'dok_harian' || key === '0_50_100') && allowed.includes('rehabilitasi')) return true;
+    return false;
+  }
+
+  function syncLegacyWeather(day) {
+    if (!day) return;
+    const periods = Array.isArray(day.weatherPeriods) ? day.weatherPeriods : [];
+    if (!periods.length) {
+      day.weatherCondition = -1;
+      day.weatherStart = '07:00';
+      day.weatherEnd = '16:00';
+      day.weather = [-1, -1, -1, -1, -1];
+      return;
+    }
+    const first = periods[0];
+    const cond = typeof first.condition === 'number' ? first.condition : -1;
+    day.weatherStart = first.start || '07:00';
+    day.weatherEnd = first.end || '16:00';
+    const allSame = periods.every((p) => p.condition === cond);
+    day.weatherCondition = allSame ? cond : cond;
+    day.weather = Array.from({ length: 5 }, (_, idx) => {
+      const p = periods[Math.min(idx, periods.length - 1)];
+      return typeof p.condition === 'number' ? p.condition : 0;
+    });
+  }
+
+  function recalcRehabSubSection(sub) {
+    if (!sub) return 0;
+    const items = Array.isArray(sub.items) ? sub.items : [];
+    const sumKontrak = items.reduce((s, it) => s + Number((it && (it.bobotKontrak || (Number(it.bobotLalu || 0) + Number(it.bobotIni || 0)))) || 0), 0);
+    if (items.length && items.some((it) => Number(it.bobotKontrak || 0) > 0)) {
+      sub.bobotRencana = Number(sumKontrak.toFixed(4));
+    }
+    return Number(sub.bobotRencana || 0);
+  }
+
+  function calcRehabMetrics(reh) {
+    const sections = (reh && Array.isArray(reh.sections)) ? reh.sections : [];
+    let totalBobotKontrak = 0;
+    let totalSdMingguLalu = 0;
+    let totalMingguIni = 0;
+    let totalSdMingguIni = 0;
+
+    const sectionStats = sections.map((sec) => {
+      const subs = Array.isArray(sec.subSections) ? sec.subSections : [];
+      let secBobot = 0, secLalu = 0, secIni = 0;
+      for (const sub of subs) {
+        const items = Array.isArray(sub.items) ? sub.items : [];
+        const itemsKontrak = items.reduce((s, it) => s + Number((it && it.bobotKontrak) || 0), 0);
+        const subBobot = Number(sub.bobotRencana || 0) > 0 ? Number(sub.bobotRencana) : itemsKontrak;
+        secBobot += subBobot;
+        for (const it of items) {
+          secLalu += Number((it && it.bobotLalu) || 0);
+          secIni += Number((it && it.bobotIni) || 0);
+        }
+      }
+      const secSd = secLalu + secIni;
+      totalBobotKontrak += secBobot;
+      totalSdMingguLalu += secLalu;
+      totalMingguIni += secIni;
+      totalSdMingguIni += secSd;
+      return { bobotTotal: secBobot, sdMingguLalu: secLalu, mingguIni: secIni, sdMingguIni: secSd };
+    });
+
+    const totalW = Math.max(1, Math.min(52, Math.trunc(Number((reh && reh.totalMinggu) || 11))));
+    const activeW = Math.max(1, Math.min(totalW, Math.trunc(Number((reh && reh.minggu) || 1))));
+
+    const rencanaMingguanKe = (weekNum) => {
+      const idx = weekNum - 1;
+      if (idx < 0) return 0;
+      let sum = 0;
+      for (const sec of sections) {
+        for (const sub of (sec.subSections || [])) {
+          if (Array.isArray(sub.weeklyPlan) && idx < sub.weeklyPlan.length) {
+            sum += Number(sub.weeklyPlan[idx] || 0);
+          }
+        }
+      }
+      return sum;
+    };
+
+    const rencanaKumulatifSampai = (weekNum) => {
+      let sum = 0;
+      for (let w = 1; w <= weekNum; w++) sum += rencanaMingguanKe(w);
+      return sum;
+    };
+
+    const planSeries = [];
+    for (let w = 1; w <= totalW; w++) {
+      planSeries.push(Math.max(0, Math.min(100, rencanaKumulatifSampai(w))));
+    }
+
+    const hist = (reh && Array.isArray(reh.realisasiKumulatifMingguan)) ? reh.realisasiKumulatifMingguan : [];
+    const realSeries = [];
+    for (let i = 0; i < activeW; i++) {
+      if (i === activeW - 1) {
+        realSeries.push(Math.max(0, Math.min(100, totalSdMingguIni)));
+      } else if (i < hist.length) {
+        realSeries.push(Math.max(0, Math.min(100, Number(hist[i] || 0))));
+      } else {
+        realSeries.push(realSeries.length ? realSeries[realSeries.length - 1] : Math.max(0, Math.min(100, totalSdMingguLalu)));
+      }
+    }
+
+    const rencanaActive = rencanaKumulatifSampai(activeW);
+    const deviasi = totalSdMingguIni - rencanaActive;
+
+    return {
+      totalBobotKontrak,
+      totalSdMingguLalu,
+      totalMingguIni,
+      totalSdMingguIni,
+      rencanaActive,
+      deviasi,
+      totalW,
+      activeW,
+      sectionStats,
+      rencanaMingguanKe,
+      rencanaKumulatifSampai,
+      planSeries,
+      realSeries,
+    };
+  }
+
+  function syncRehabStageLabelsToLegacy(reh) {
+    if (!reh || !Array.isArray(reh.progressStages)) return;
+    for (const st of reh.progressStages) {
+      const pct = Math.trunc(Number(st.percentage));
+      if (pct === 0) reh.photoLabels0 = [...(st.photoLabels || [])];
+      else if (pct === 50) reh.photoLabels50 = [...(st.photoLabels || [])];
+      else if (pct === 100) reh.photoLabels100 = [...(st.photoLabels || [])];
+    }
+  }
+
+  function rehabStageSlotId(stage, idx) {
+    const pct = Math.trunc(Number(stage && stage.percentage != null ? stage.percentage : 0));
+    return `rehab_${pct}pct_${idx + 1}`;
   }
 
   function mondayOf(d) {
@@ -392,7 +590,7 @@
       tools: [],
       materials: [],
       weather: [0, 0, 0, 0, 0],
-      weatherCondition: -1,
+      weatherCondition: 0,
       weatherStart: '07:00',
       weatherEnd: '16:00',
       weatherPeriods: [{ start: '07:00', end: '16:00', condition: 0 }],
@@ -449,7 +647,12 @@
 
   function defaultRehabDay() {
     return {
-      workers: [{ name: 'Tukang', count: 0 }, { name: 'Pekerja', count: 0 }],
+      workers: [
+        { name: 'Pelaksana', count: 0 },
+        { name: 'Mandor', count: 0 },
+        { name: 'Tukang', count: 0 },
+        { name: 'Pekerja', count: 0 },
+      ],
       materials: [],
       tools: [],
       activities: [],
@@ -513,15 +716,69 @@
       sections: [
         {
           code: 'I',
-          title: 'PEKERJAAN PERSIAPAN & STRUKTUR',
+          title: 'PEKERJAAN SMKK',
+          subSections: [
+            {
+              code: '',
+              title: 'PEKERJAAN SMKK',
+              bobotRencana: 0.69,
+              weeklyPlan: [0.063, 0.063, 0.063, 0.063, 0.063, 0.063, 0.063, 0.063, 0.063, 0.063, 0.060],
+              items: [
+                { no: 'a', uraian: 'Alat Pelindung Kerja & APD (Helm, Masker, Sarung Tangan, Sepatu, Rompi)', volLalu: 5, bobotLalu: 0.28, volIni: 0, bobotIni: 0, bobotKontrak: 0.28, progressIndividu: 100 },
+                { no: 'b', uraian: 'Asuransi BPJS & Perizinan', volLalu: 1, bobotLalu: 0.21, volIni: 0, bobotIni: 0, bobotKontrak: 0.21, progressIndividu: 100 },
+                { no: 'c', uraian: 'Personel Keselamatan Konstruksi (Petugas K3)', volLalu: 1, bobotLalu: 0.11, volIni: 0, bobotIni: 0, bobotKontrak: 0.11, progressIndividu: 100 },
+                { no: 'd', uraian: 'Peralatan P3K & Rambu K3', volLalu: 5, bobotLalu: 0.09, volIni: 0, bobotIni: 0, bobotKontrak: 0.09, progressIndividu: 100 },
+              ],
+            },
+          ],
+        },
+        {
+          code: 'II',
+          title: 'GEDUNG AULA SATPOL PP',
           subSections: [
             {
               code: 'A',
-              title: 'Pekerjaan Persiapan',
-              bobotRencana: 10,
-              weeklyPlan: [5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+              title: 'PEKERJAAN PERSIAPAN',
+              bobotRencana: 1.31,
+              weeklyPlan: [0.66, 0.65, 0, 0, 0, 0, 0, 0, 0, 0, 0],
               items: [
-                { no: '1', uraian: 'Pembersihan & Pengukuran Lapangan', volLalu: 0, bobotLalu: 0, volIni: 1, bobotIni: 5, bobotKontrak: 10, progressIndividu: 50 },
+                { no: '1', uraian: 'Pembersihan Awal dan Akhir', volLalu: 0.5, bobotLalu: 0.66, volIni: 0.5, bobotIni: 0.65, bobotKontrak: 1.31, progressIndividu: 100 },
+              ],
+            },
+            {
+              code: 'B',
+              title: 'PEKERJAAN PASANGAN & LANTAI',
+              bobotRencana: 38.0,
+              weeklyPlan: [0, 4.0, 6.0, 8.0, 10.0, 6.0, 4.0, 0, 0, 0, 0],
+              items: [
+                { no: '1', uraian: 'Pas. 1/2 Bata, Plesteran & Acian', volLalu: 80, bobotLalu: 12.0, volIni: 20, bobotIni: 4.0, bobotKontrak: 16.0, progressIndividu: 100 },
+                { no: '2', uraian: 'Pek. Granit Lantai 60 x 60 (Polished)', volLalu: 20, bobotLalu: 8.0, volIni: 60, bobotIni: 14.0, bobotKontrak: 22.0, progressIndividu: 100 },
+              ],
+            },
+            {
+              code: 'C',
+              title: 'PEKERJAAN ATAP & PLAFON',
+              bobotRencana: 30.0,
+              weeklyPlan: [0, 0, 0, 4.0, 6.0, 8.0, 6.0, 6.0, 0, 0, 0],
+              items: [
+                { no: '1', uraian: 'Pas. Rangka Galvalum & Penutup Atap', volLalu: 0, bobotLalu: 0, volIni: 50, bobotIni: 15.0, bobotKontrak: 18.0, progressIndividu: 83.3 },
+                { no: '2', uraian: 'Pemasangan Rangka & Plafon GRC/Gypsum', volLalu: 0, bobotLalu: 0, volIni: 25, bobotIni: 6.0, bobotKontrak: 12.0, progressIndividu: 50 },
+              ],
+            },
+          ],
+        },
+        {
+          code: 'III',
+          title: 'PEKERJAAN FINISHING, UTILITAS & SANITASI',
+          subSections: [
+            {
+              code: 'A',
+              title: 'PEKERJAAN PENGECATAN & MEP',
+              bobotRencana: 30.0,
+              weeklyPlan: [0, 0, 0, 0, 0, 0, 4.0, 6.0, 8.0, 7.0, 5.0],
+              items: [
+                { no: '1', uraian: 'Pengecatan Dinding Interior & Eksterior', volLalu: 0, bobotLalu: 0, volIni: 0, bobotIni: 0, bobotKontrak: 16.0, progressIndividu: 0 },
+                { no: '2', uraian: 'Instalasi Listrik, Lampu & Sanitasi Toilet', volLalu: 0, bobotLalu: 0, volIni: 0, bobotIni: 0, bobotKontrak: 14.0, progressIndividu: 0 },
               ],
             },
           ],
@@ -615,12 +872,14 @@
       photos: {},
       extras: {
         customPrograms: [],
+        customRoomTemplates: [],
         archivedWeeksRevit: {},
         archivedWeeksRehab: {},
         archivedDatesDailyDoc: {},
         archivedDates050100: {},
       },
       lastSyncedAt: null,
+      lastLocalEditAt: null,
     };
   }
 
@@ -677,24 +936,48 @@
   class SiteApiClient {
     constructor() {
       this.firebaseDbUrl = DEFAULT_FIREBASE_DB_URL;
+      this.firebaseAuthToken = '';
       this.appsScriptUrl = DEFAULT_APPS_SCRIPT_URL;
       this.deviceId = '';
       this.deviceName = detectDeviceLabel();
       this.currentUser = null;
+      this.lastUsername = '';
       this.sessionToken = '';
+      this.sessionExpiresAt = '';
       this.sessionKickedMessage = '';
       this.revitConfig = null;
       this.workspace = createEmptyWorkspace();
+      this.pendingSyncQueue = [];
+      this.localSnapshots = [];
+      this.activeEditingSubmission = null;
+      this._stashedAdminWorkspace = null;
+      this.lastCloudSyncNotice = '';
+      this.cloudSyncProgress = { active: false, done: 0, total: 0, message: '' };
       this._heartbeatTimer = null;
+      this._bgSyncTimer = null;
       this._listeners = new Set();
+      this._accountEventListeners = new Set();
       this._undoStack = [];
       this._redoStack = [];
+      this._photoUndoCache = new Map();
       this._driveCache = new Map();
+      this._lastUndoAt = 0;
     }
 
     onSessionKicked(cb) {
       this._listeners.add(cb);
       return () => this._listeners.delete(cb);
+    }
+
+    onAccountEvent(cb) {
+      this._accountEventListeners.add(cb);
+      return () => this._accountEventListeners.delete(cb);
+    }
+
+    _emitAccountEvent(ev) {
+      for (const cb of this._accountEventListeners) {
+        try { cb(ev); } catch (_) {}
+      }
     }
 
     isAdmin(u = this.currentUser) {
@@ -706,44 +989,133 @@
       return String((u && u.role) || '').toLowerCase() === 'superadmin';
     }
 
-    // ---- Undo / Redo ----
+    isAllowed(key, u = this.currentUser) {
+      return isAllowedProgram(u, key);
+    }
+
+    // ---- Undo / Redo (40 langkah + pemulihan foto terhapus, snapshot pasca-mutasi) ----
+    _capturePhotosManifestLite() {
+      const out = {};
+      for (const [mKey, p] of Object.entries(this.workspace.photos || {})) {
+        if (!p) continue;
+        if (!p.deleted && (p.hdDataUrl || p.thumbBase64)) {
+          this._photoUndoCache.set(mKey, {
+            hdDataUrl: p.hdDataUrl || '',
+            thumbBase64: p.thumbBase64 || '',
+            driveId: p.driveId || '',
+            fp: p.fp || '',
+            scope: p.scope,
+            fileName: p.fileName,
+            slotId: p.slotId,
+            updatedAt: p.updatedAt || '',
+          });
+        }
+        out[mKey] = {
+          deleted: Boolean(p.deleted),
+          fp: p.fp || '',
+          driveId: p.driveId || '',
+          scope: p.scope || '',
+          fileName: p.fileName || '',
+          slotId: p.slotId || '',
+          updatedAt: p.updatedAt || '',
+        };
+      }
+      return out;
+    }
+
+    _restorePhotosManifestLite(manifestLite) {
+      if (!manifestLite || typeof manifestLite !== 'object') return;
+      const nextPhotos = {};
+      for (const [mKey, meta] of Object.entries(manifestLite)) {
+        const cur = this.workspace.photos[mKey];
+        const cached = this._photoUndoCache.get(mKey);
+        if (meta.deleted) {
+          nextPhotos[mKey] = { ...meta, deleted: true };
+        } else {
+          nextPhotos[mKey] = {
+            ...(cached || {}),
+            ...(cur && !cur.deleted ? cur : {}),
+            ...meta,
+            deleted: false,
+          };
+        }
+      }
+      this.workspace.photos = nextPhotos;
+    }
+
     _snapshotLite() {
       return JSON.stringify({
         revitalisasi: this.workspace.revitalisasi,
         rehabilitasi: this.workspace.rehabilitasi,
         dailyDoc: this.workspace.dailyDoc,
         progress050100: this.workspace.progress050100,
-        customPrograms: this.workspace.extras.customPrograms || [],
+        customPrograms: (this.workspace.extras && this.workspace.extras.customPrograms) || [],
+        customRoomTemplates: (this.workspace.extras && this.workspace.extras.customRoomTemplates) || [],
+        photosManifest: this._capturePhotosManifestLite(),
       });
     }
 
     initHistoryBaseline() {
       this._undoStack = [this._snapshotLite()];
       this._redoStack = [];
+      this._lastUndoAt = Date.now();
     }
 
-    recordUndoCheckpoint() {
+    /** Simpan snapshot SETELAH perubahan dilakukan agar Undo selalu mengembalikan keadaan sebelumnya. */
+    commitUndoSnapshot({ coalesceMs = 0 } = {}) {
       const snap = this._snapshotLite();
+      const now = Date.now();
       if (this._undoStack.length && this._undoStack[this._undoStack.length - 1] === snap) return;
-      this._undoStack.push(snap);
-      if (this._undoStack.length > 26) this._undoStack.shift();
+      if (coalesceMs > 0 && this._undoStack.length > 1 && (now - this._lastUndoAt) < coalesceMs) {
+        this._undoStack[this._undoStack.length - 1] = snap;
+      } else {
+        this._undoStack.push(snap);
+        if (this._undoStack.length > 41) this._undoStack.shift();
+      }
+      this._lastUndoAt = now;
       this._redoStack = [];
+      this.workspace.lastLocalEditAt = toLocalIsoString();
+    }
+
+    /** Alias kompatibel untuk pemanggil lama (sekarang aman baik dipanggil sebelum/sesudah via auto-commit di save). */
+    recordUndoCheckpoint() {
+      this.commitUndoSnapshot();
     }
 
     get canUndo() { return this._undoStack.length > 1; }
     get canRedo() { return this._redoStack.length > 0; }
+    get undoCount() { return Math.max(0, this._undoStack.length - 1); }
+    get redoCount() { return this._redoStack.length; }
+
+    _applySnapshotObj(obj) {
+      this.workspace.revitalisasi = obj.revitalisasi;
+      this.workspace.rehabilitasi = obj.rehabilitasi;
+      this.workspace.dailyDoc = obj.dailyDoc;
+      this.workspace.progress050100 = obj.progress050100;
+      this.workspace.extras = this.workspace.extras || {};
+      this.workspace.extras.customPrograms = obj.customPrograms || [];
+      if (Array.isArray(obj.customRoomTemplates)) {
+        this.workspace.extras.customRoomTemplates = obj.customRoomTemplates;
+      }
+      if (obj.photosManifest) {
+        this._restorePhotosManifestLite(obj.photosManifest);
+      }
+      this.workspace.lastLocalEditAt = toLocalIsoString();
+      this.saveUserWorkspaceToIdb();
+    }
 
     undo() {
+      // Jika ada perubahan belum ter-commit, commit dulu agar Undo membatalkannya dengan bersih
+      const live = this._snapshotLite();
+      if (this._undoStack.length && this._undoStack[this._undoStack.length - 1] !== live) {
+        this._undoStack.push(live);
+        if (this._undoStack.length > 41) this._undoStack.shift();
+      }
       if (!this.canUndo) return false;
       const cur = this._undoStack.pop();
       this._redoStack.push(cur);
       const prev = JSON.parse(this._undoStack[this._undoStack.length - 1]);
-      this.workspace.revitalisasi = prev.revitalisasi;
-      this.workspace.rehabilitasi = prev.rehabilitasi;
-      this.workspace.dailyDoc = prev.dailyDoc;
-      this.workspace.progress050100 = prev.progress050100;
-      this.workspace.extras.customPrograms = prev.customPrograms || [];
-      this.saveUserWorkspaceToIdb();
+      this._applySnapshotObj(prev);
       return true;
     }
 
@@ -752,24 +1124,32 @@
       const nextStr = this._redoStack.pop();
       this._undoStack.push(nextStr);
       const next = JSON.parse(nextStr);
-      this.workspace.revitalisasi = next.revitalisasi;
-      this.workspace.rehabilitasi = next.rehabilitasi;
-      this.workspace.dailyDoc = next.dailyDoc;
-      this.workspace.progress050100 = next.progress050100;
-      this.workspace.extras.customPrograms = next.customPrograms || [];
-      this.saveUserWorkspaceToIdb();
+      this._applySnapshotObj(next);
       return true;
     }
 
     async init() {
       const cfg = await idbGet('auth_cfg', {});
       this.firebaseDbUrl = (cfg.firebaseDbUrl || DEFAULT_FIREBASE_DB_URL).replace(/\/+$/, '');
-      this.appsScriptUrl = (cfg.appsScriptUrl || DEFAULT_APPS_SCRIPT_URL).trim();
+      this.firebaseAuthToken = String(cfg.firebaseAuthToken || '').trim();
+      this.appsScriptUrl = normalizeAppsScriptUrl(cfg.appsScriptUrl || DEFAULT_APPS_SCRIPT_URL);
       this.deviceId = cfg.deviceId || `dev_pwa_${Date.now()}_${Math.floor(Math.random() * 999999)}`;
       this.deviceName = cfg.deviceName || detectDeviceLabel();
       this.currentUser = cfg.currentUser || null;
+      this.lastUsername = String(cfg.lastUsername || (this.currentUser && this.currentUser.username) || '');
       this.sessionToken = cfg.sessionToken || '';
+      this.sessionExpiresAt = cfg.sessionExpiresAt || '';
       this.sessionKickedMessage = cfg.sessionKickedMessage || '';
+
+      // Cek kedaluwarsa sesi 30 hari
+      if (this.currentUser && this.sessionExpiresAt) {
+        const expMs = Date.parse(this.sessionExpiresAt);
+        if (Number.isFinite(expMs) && Date.now() > expMs) {
+          this.currentUser = null;
+          this.sessionToken = '';
+          this.sessionExpiresAt = '';
+        }
+      }
 
       try {
         const resp = await fetch('./config.json');
@@ -779,6 +1159,8 @@
       await this._saveAuthCfg();
       if (this.currentUser) {
         await this.loadUserWorkspaceFromIdb(this.currentUser);
+        this.pendingSyncQueue = await idbGet(this._queueIdbKey(this.currentUser), []);
+        this.localSnapshots = await idbGet(this._snapIdbKey(this.currentUser), []);
         this.startSessionHeartbeat();
       } else {
         this.workspace = createEmptyWorkspace(this.revitConfig);
@@ -786,9 +1168,10 @@
       }
     }
 
-    async saveServerUrls({ firebaseDbUrl, appsScriptUrl, deviceName }) {
+    async saveServerUrls({ firebaseDbUrl, firebaseAuthToken, appsScriptUrl, deviceName }) {
       if (firebaseDbUrl !== undefined) this.firebaseDbUrl = String(firebaseDbUrl).trim().replace(/\/+$/, '');
-      if (appsScriptUrl !== undefined) this.appsScriptUrl = String(appsScriptUrl).trim();
+      if (firebaseAuthToken !== undefined) this.firebaseAuthToken = String(firebaseAuthToken).trim();
+      if (appsScriptUrl !== undefined) this.appsScriptUrl = normalizeAppsScriptUrl(appsScriptUrl);
       if (deviceName !== undefined && String(deviceName).trim()) this.deviceName = String(deviceName).trim();
       await this._saveAuthCfg();
     }
@@ -796,56 +1179,107 @@
     async _saveAuthCfg() {
       await idbSet('auth_cfg', {
         firebaseDbUrl: this.firebaseDbUrl,
+        firebaseAuthToken: this.firebaseAuthToken,
         appsScriptUrl: this.appsScriptUrl,
         deviceId: this.deviceId,
         deviceName: this.deviceName,
         currentUser: this.currentUser,
+        lastUsername: this.lastUsername,
         sessionToken: this.sessionToken,
+        sessionExpiresAt: this.sessionExpiresAt,
         sessionKickedMessage: this.sessionKickedMessage,
       });
     }
 
     _fbUrl(path) {
-      return `${this.firebaseDbUrl}/${path.replace(/^\/+/, '')}.json`;
+      const base = `${this.firebaseDbUrl}/${path.replace(/^\/+/, '')}.json`;
+      return this.firebaseAuthToken ? `${base}?auth=${encodeURIComponent(this.firebaseAuthToken)}` : base;
+    }
+
+    async _fetchWithRetry(url, opts = {}, { timeoutMs = 20000, retries = 2 } = {}) {
+      let lastErr = null;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+        try {
+          const resp = await fetch(url, { ...opts, ...(ctrl ? { signal: ctrl.signal } : {}) });
+          if (timer) clearTimeout(timer);
+          if ((resp.status === 429 || resp.status >= 500) && attempt < retries) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+            continue;
+          }
+          return resp;
+        } catch (err) {
+          if (timer) clearTimeout(timer);
+          lastErr = err;
+          if (attempt < retries) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+            continue;
+          }
+        }
+      }
+      throw lastErr || new Error('Gagal terhubung ke server.');
     }
 
     async _fbGet(path) {
-      const resp = await fetch(this._fbUrl(path));
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const resp = await this._fetchWithRetry(this._fbUrl(path), {}, { timeoutMs: 18000, retries: 2 });
+      if (!resp.ok) throw new Error(`Firebase HTTP ${resp.status}`);
       return desanitizeFromFirebase(await resp.json());
     }
 
     async _fbPut(path, payload) {
-      const resp = await fetch(this._fbUrl(path), {
+      const resp = await this._fetchWithRetry(this._fbUrl(path), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(sanitizeForFirebase(payload)),
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      }, { timeoutMs: 25000, retries: 2 });
+      if (!resp.ok) throw new Error(`Firebase HTTP ${resp.status}`);
       return true;
     }
 
     async _fbDelete(path) {
-      const resp = await fetch(this._fbUrl(path), { method: 'DELETE' });
+      const resp = await this._fetchWithRetry(this._fbUrl(path), { method: 'DELETE' }, { timeoutMs: 15000, retries: 1 });
       return resp.ok;
     }
 
+    _validateAppsScriptUrl() {
+      const u = normalizeAppsScriptUrl(this.appsScriptUrl);
+      if (!u) throw new Error('URL Google Apps Script belum diisi.');
+      if (/\/dev(\?|$)/i.test(u)) throw new Error('URL memakai /dev (mode uji). Gunakan URL deployment /exec.');
+      if (/\/edit(\?|$)/i.test(u)) throw new Error('URL adalah tautan editor Spreadsheet (/edit), bukan Web App /exec.');
+      return u;
+    }
+
+    async _parseAppsResponse(resp) {
+      const txt = await resp.text();
+      if (!resp.ok) throw new Error(`Apps Script HTTP ${resp.status}`);
+      const trimmed = txt.trim();
+      if (trimmed.startsWith('<') || /accounts\.google\.com/i.test(trimmed.slice(0, 300))) {
+        throw new Error('Apps Script meminta login Google. Pastikan deploy Web App dengan akses "Siapa saja (Anyone)".');
+      }
+      try {
+        return JSON.parse(trimmed);
+      } catch (_) {
+        throw new Error('Respons Apps Script bukan JSON valid.');
+      }
+    }
+
     async _appsPost(payload) {
-      const resp = await fetch(this.appsScriptUrl, {
+      const url = this._validateAppsScriptUrl();
+      const resp = await this._fetchWithRetry(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify(payload),
-      });
-      if (!resp.ok) throw new Error(`Apps Script HTTP ${resp.status}`);
-      return await resp.json();
+      }, { timeoutMs: 30000, retries: 2 });
+      return this._parseAppsResponse(resp);
     }
 
     async _appsGet(params) {
+      const url = this._validateAppsScriptUrl();
       const q = new URLSearchParams(params).toString();
-      const sep = this.appsScriptUrl.includes('?') ? '&' : '?';
-      const resp = await fetch(`${this.appsScriptUrl}${sep}${q}`);
-      if (!resp.ok) throw new Error(`Apps Script HTTP ${resp.status}`);
-      return await resp.json();
+      const sep = url.includes('?') ? '&' : '?';
+      const resp = await this._fetchWithRetry(`${url}${sep}${q}`, {}, { timeoutMs: 25000, retries: 2 });
+      return this._parseAppsResponse(resp);
     }
 
     async testConnections() {
@@ -872,6 +1306,60 @@
       return `ws_${key}`;
     }
 
+    _queueIdbKey(user) {
+      const key = sanitizeKeyPart((user && (user.username || user.id)) || 'anon').toLowerCase();
+      return `queue_${key}`;
+    }
+
+    _snapIdbKey(user) {
+      const key = sanitizeKeyPart((user && (user.username || user.id)) || 'anon').toLowerCase();
+      return `snaps_${key}`;
+    }
+
+    async _savePendingQueue() {
+      if (!this.currentUser) return;
+      await idbSet(this._queueIdbKey(this.currentUser), this.pendingSyncQueue || []);
+    }
+
+    async _saveLocalSnapshot(label = 'Backup sebelum sinkronisasi') {
+      if (!this.currentUser) return;
+      try {
+        const rev = this.workspace.revitalisasi || {};
+        const photoCount = Object.values(this.workspace.photos || {}).filter((p) => p && !p.deleted && p.slotId !== 'ttd_ketua' && p.slotId !== 'ttd_pengawas').length;
+        const snap = {
+          id: `snap_${Date.now()}`,
+          label,
+          createdAt: toLocalIsoString(),
+          school: rev.school || '-',
+          minggu: rev.minggu || 1,
+          photoCount,
+          workspaceLite: clone({
+            revitalisasi: this.workspace.revitalisasi,
+            rehabilitasi: this.workspace.rehabilitasi,
+            dailyDoc: this.workspace.dailyDoc,
+            progress050100: this.workspace.progress050100,
+            extras: this.workspace.extras,
+          }),
+        };
+        this.localSnapshots = [snap, ...(this.localSnapshots || [])].slice(0, 6);
+        await idbSet(this._snapIdbKey(this.currentUser), this.localSnapshots);
+      } catch (_) {}
+    }
+
+    async restoreLocalSnapshot(snapId) {
+      const snap = (this.localSnapshots || []).find((s) => s.id === snapId);
+      if (!snap || !snap.workspaceLite) throw new Error('Snapshot lokal tidak ditemukan.');
+      const w = clone(snap.workspaceLite);
+      if (w.revitalisasi) this.workspace.revitalisasi = w.revitalisasi;
+      if (w.rehabilitasi) this.workspace.rehabilitasi = w.rehabilitasi;
+      if (w.dailyDoc) this.workspace.dailyDoc = w.dailyDoc;
+      if (w.progress050100) this.workspace.progress050100 = w.progress050100;
+      if (w.extras) this.workspace.extras = { ...this.workspace.extras, ...w.extras };
+      this.commitUndoSnapshot();
+      await this.saveUserWorkspaceToIdb();
+      return true;
+    }
+
     async loadUserWorkspaceFromIdb(user) {
       const saved = await idbGet(this._userIdbKey(user));
       const base = createEmptyWorkspace(this.revitConfig);
@@ -886,16 +1374,29 @@
     }
 
     async saveUserWorkspaceToIdb() {
-      if (!this.currentUser) return;
+      if (!this.currentUser || this.activeEditingSubmission) return;
       await idbSet(this._userIdbKey(this.currentUser), this.workspace);
     }
 
-    // ---- Period Archiving & Switching (Anti-Hilang Saat Ganti Minggu/Tanggal!) ----
-    _movePhotosBetweenScopes(fromScope, toScope, { skipSignatures = false, keepSource = false } = {}) {
+    // ---- Period Archiving & Switching (Kunci Kanonik W_yyyy-MM-dd + Anti-Zombie Photo + Global Terjaga) ----
+    _movePhotosBetweenScopes(fromScope, toScope, { skipSignatures = false, keepSource = false, filterFn = null, clearTargetFirst = false } = {}) {
+      if (clearTargetFirst) {
+        for (const [mKey, p] of Object.entries(this.workspace.photos)) {
+          if (!p || p.scope !== toScope) continue;
+          if (skipSignatures && (p.slotId === 'ttd_ketua' || p.slotId === 'ttd_pengawas')) continue;
+          if (filterFn && !filterFn(p)) continue;
+          delete this.workspace.photos[mKey];
+        }
+      }
       const entries = Object.entries(this.workspace.photos);
       for (const [mKey, p] of entries) {
-        if (!p || p.deleted || p.scope !== fromScope) continue;
+        if (!p || p.scope !== fromScope) continue;
         if (skipSignatures && (p.slotId === 'ttd_ketua' || p.slotId === 'ttd_pengawas')) continue;
+        if (filterFn && !filterFn(p)) continue;
+        if (p.deleted) {
+          if (!keepSource) delete this.workspace.photos[mKey];
+          continue;
+        }
         const dstKey = photoManifestKey(toScope, p.fileName);
         this.workspace.photos[dstKey] = { ...p, scope: toScope };
         if (!keepSource) {
@@ -904,116 +1405,158 @@
       }
     }
 
-    switchRevitWeek(newWeek, targetDate) {
-      this.recordUndoCheckpoint();
-      const rev = this.workspace.revitalisasi;
+    _lookupArchivedEntry(map, canonicalKey, rawKey) {
+      if (!map || typeof map !== 'object') return null;
+      if (map[canonicalKey]) return { key: canonicalKey, data: map[canonicalKey] };
+      if (map[rawKey]) return { key: rawKey, data: map[rawKey] };
+      return null;
+    }
+
+    switchRevitWeek(newWeek, targetDate, { autoWeekDelta = false, revTarget = null, photoScope = 'revit', archiveBucket = 'archivedWeeksRevit' } = {}) {
+      const rev = revTarget || this.workspace.revitalisasi;
       const oldMonday = mondayOf(rev.mulai);
       const newMonday = mondayOf(targetDate || oldMonday);
-      const oldKey = dateKeyLocal(oldMonday);
-      const newKey = dateKeyLocal(newMonday);
+      const oldDateKey = dateKeyLocal(oldMonday);
+      const newDateKey = dateKeyLocal(newMonday);
+      const oldKey = `W_${oldDateKey}`;
+      const newKey = `W_${newDateKey}`;
 
-      if (oldKey === newKey) {
-        rev.minggu = Math.max(1, Number(newWeek || rev.minggu || 1));
+      if (oldDateKey === newDateKey) {
+        rev.minggu = Math.max(1, Math.trunc(Number(newWeek || rev.minggu || 1)));
         rev.bulan = Math.floor((rev.minggu - 1) / 4) + 1;
+        this.commitUndoSnapshot();
         this.saveUserWorkspaceToIdb();
         return;
       }
 
-      // Arsipkan minggu lama beserta foto-fotonya
-      this.workspace.extras.archivedWeeksRevit = this.workspace.extras.archivedWeeksRevit || {};
-      this.workspace.extras.archivedWeeksRevit[oldKey] = clone(rev);
-      this._movePhotosBetweenScopes('revit', `week_revit/${oldKey}`, { skipSignatures: true, keepSource: false });
+      const archMap = this.workspace.extras[archiveBucket] = this.workspace.extras[archiveBucket] || {};
+      // Hanya arsipkan data periode (minggu, bulan, mulai, days, photoMeta) — JANGAN timpa pengaturan global!
+      archMap[oldKey] = {
+        minggu: rev.minggu,
+        bulan: rev.bulan,
+        mulai: toLocalIsoString(oldMonday),
+        days: clone(rev.days || []),
+        photoMeta: clone(rev.photoMeta || {}),
+      };
+      if (archMap[oldDateKey]) delete archMap[oldDateKey];
 
-      // Muat minggu target dari arsip jika sudah ada, atau buat minggu baru sambil pertahankan identitas/ruang/TTD
-      const archived = this.workspace.extras.archivedWeeksRevit[newKey];
-      if (archived) {
-        this.workspace.revitalisasi = {
-          ...defaultRevitalisasiProject(this.revitConfig),
-          ...clone(archived),
-          mulai: toLocalIsoString(newMonday),
-          days: Array.from({ length: 7 }, (_, i) => normalizeRevitDay(archived.days && archived.days[i])),
-        };
-        this._movePhotosBetweenScopes(`week_revit/${newKey}`, 'revit', { skipSignatures: true, keepSource: true });
+      const scopePrefix = photoScope === 'revit' ? 'week_revit' : `week_${photoScope}`;
+      this._movePhotosBetweenScopes(photoScope, `${scopePrefix}/${oldKey}`, { skipSignatures: true, keepSource: false, clearTargetFirst: true });
+
+      const found = this._lookupArchivedEntry(archMap, newKey, newDateKey);
+      if (found && found.data) {
+        const archived = found.data;
+        rev.minggu = Math.max(1, Math.trunc(Number(archived.minggu || rev.minggu || 1)));
+        rev.bulan = Math.max(1, Math.trunc(Number(archived.bulan || Math.floor((rev.minggu - 1) / 4) + 1)));
+        rev.mulai = toLocalIsoString(newMonday);
+        rev.days = Array.from({ length: 7 }, (_, i) => normalizeRevitDay(archived.days && archived.days[i]));
+        rev.photoMeta = clone(archived.photoMeta || {});
+        // Pulihkan dari scope kanonik maupun legacy
+        this._movePhotosBetweenScopes(`${scopePrefix}/${found.key}`, photoScope, { skipSignatures: true, keepSource: true });
+        if (found.key !== newKey) {
+          this._movePhotosBetweenScopes(`${scopePrefix}/${newDateKey}`, photoScope, { skipSignatures: true, keepSource: true });
+        }
       } else {
-        const w = Math.max(1, Number(newWeek || rev.minggu || 1));
-        this.workspace.revitalisasi = {
-          ...clone(rev),
-          minggu: w,
-          bulan: Math.floor((w - 1) / 4) + 1,
-          mulai: toLocalIsoString(newMonday),
-          days: Array.from({ length: 7 }, () => defaultDayReport()),
-          photoMeta: {},
-        };
+        let w = Math.max(1, Math.trunc(Number(newWeek || rev.minggu || 1)));
+        if (autoWeekDelta) {
+          const diffDays = Math.round((newMonday.getTime() - oldMonday.getTime()) / 86400000);
+          const diffWeeks = Math.round(diffDays / 7);
+          w = Math.max(1, Math.trunc(Number(rev.minggu || 1)) + diffWeeks);
+        }
+        rev.minggu = w;
+        rev.bulan = Math.floor((w - 1) / 4) + 1;
+        rev.mulai = toLocalIsoString(newMonday);
+        rev.days = Array.from({ length: 7 }, () => defaultDayReport());
+        rev.photoMeta = {};
       }
+      this.commitUndoSnapshot();
       this.saveUserWorkspaceToIdb();
     }
 
-    switchRehabWeek(newWeek, targetDate) {
-      this.recordUndoCheckpoint();
-      const reh = this.workspace.rehabilitasi;
+    switchRehabWeek(newWeek, targetDate, { autoWeekDelta = false, rehTarget = null, photoScope = 'rehab', archiveBucket = 'archivedWeeksRehab' } = {}) {
+      const reh = rehTarget || this.workspace.rehabilitasi;
       const oldMonday = mondayOf(reh.mulai);
       const newMonday = mondayOf(targetDate || oldMonday);
-      const oldKey = dateKeyLocal(oldMonday);
-      const newKey = dateKeyLocal(newMonday);
+      const oldDateKey = dateKeyLocal(oldMonday);
+      const newDateKey = dateKeyLocal(newMonday);
+      const oldKey = `W_${oldDateKey}`;
+      const newKey = `W_${newDateKey}`;
 
-      if (oldKey === newKey) {
-        reh.minggu = Math.max(1, Number(newWeek || reh.minggu || 1));
+      if (oldDateKey === newDateKey) {
+        reh.minggu = Math.max(1, Math.trunc(Number(newWeek || reh.minggu || 1)));
         reh.bulan = Math.floor((reh.minggu - 1) / 4) + 1;
+        this.commitUndoSnapshot();
         this.saveUserWorkspaceToIdb();
         return;
       }
 
-      this.workspace.extras.archivedWeeksRehab = this.workspace.extras.archivedWeeksRehab || {};
-      this.workspace.extras.archivedWeeksRehab[oldKey] = clone(reh);
-      // Hanya arsipkan foto harian (rehab_H*), pertahankan foto progres 0/50/100%
-      for (const [mKey, p] of Object.entries(this.workspace.photos)) {
-        if (!p || p.deleted || p.scope !== 'rehab') continue;
-        if (!p.slotId.toLowerCase().startsWith('rehab_h')) continue;
-        this.workspace.photos[photoManifestKey(`week_rehab/${oldKey}`, p.fileName)] = { ...p, scope: `week_rehab/${oldKey}` };
-        delete this.workspace.photos[mKey];
+      const archMap = this.workspace.extras[archiveBucket] = this.workspace.extras[archiveBucket] || {};
+      const dailyMeta = {};
+      const keptMeta = {};
+      for (const [k, v] of Object.entries(reh.photoMeta || {})) {
+        if (k.toLowerCase().startsWith('rehab_h')) dailyMeta[k] = v;
+        else keptMeta[k] = v;
       }
+      // Hanya arsipkan data mingguan (minggu, bulan, mulai, days, dailyPhotoMeta) — pertahankan SPK, RAB/Bobot, progressStages, foto 0/50/100%!
+      archMap[oldKey] = {
+        minggu: reh.minggu,
+        bulan: reh.bulan,
+        mulai: toLocalIsoString(oldMonday),
+        days: clone(reh.days || []),
+        dailyPhotoMeta: clone(dailyMeta),
+      };
+      if (archMap[oldDateKey]) delete archMap[oldDateKey];
 
-      const archived = this.workspace.extras.archivedWeeksRehab[newKey];
-      if (archived) {
-        const defReh = defaultRehabProject();
-        this.workspace.rehabilitasi = {
-          ...defReh,
-          ...clone(archived),
-          mulai: toLocalIsoString(newMonday),
-          days: Array.from({ length: 7 }, (_, i) => ({ ...defaultRehabDay(), ...(archived.days && archived.days[i] ? archived.days[i] : {}) })),
-        };
-        for (const [, p] of Object.entries(this.workspace.photos)) {
-          if (!p || p.deleted || p.scope !== `week_rehab/${newKey}`) continue;
-          this.workspace.photos[photoManifestKey('rehab', p.fileName)] = { ...p, scope: 'rehab' };
-        }
+      const isDailyPhoto = (p) => String(p.slotId || '').toLowerCase().startsWith('rehab_h');
+      const scopePrefix = photoScope === 'rehab' ? 'week_rehab' : `week_${photoScope}`;
+      this._movePhotosBetweenScopes(photoScope, `${scopePrefix}/${oldKey}`, { keepSource: false, filterFn: isDailyPhoto, clearTargetFirst: true });
+
+      const found = this._lookupArchivedEntry(archMap, newKey, newDateKey);
+      if (found && found.data) {
+        const archived = found.data;
+        reh.minggu = Math.max(1, Math.trunc(Number(archived.minggu || reh.minggu || 1)));
+        reh.bulan = Math.max(1, Math.trunc(Number(archived.bulan || Math.floor((reh.minggu - 1) / 4) + 1)));
+        reh.mulai = toLocalIsoString(newMonday);
+        reh.days = Array.from({ length: 7 }, (_, i) => ({
+          ...defaultRehabDay(),
+          ...(archived.days && archived.days[i] ? clone(archived.days[i]) : {}),
+        }));
+        const restoredDailyMeta = archived.dailyPhotoMeta || (() => {
+          const out = {};
+          for (const [k, v] of Object.entries(archived.photoMeta || {})) {
+            if (k.toLowerCase().startsWith('rehab_h')) out[k] = v;
+          }
+          return out;
+        })();
+        reh.photoMeta = { ...keptMeta, ...clone(restoredDailyMeta) };
+        this._movePhotosBetweenScopes(`${scopePrefix}/${found.key}`, photoScope, { keepSource: true, filterFn: isDailyPhoto });
       } else {
-        const w = Math.max(1, Number(newWeek || reh.minggu || 1));
-        const keptMeta = {};
-        for (const [k, v] of Object.entries(reh.photoMeta || {})) {
-          if (!k.toLowerCase().startsWith('rehab_h')) keptMeta[k] = v;
+        let w = Math.max(1, Math.trunc(Number(newWeek || reh.minggu || 1)));
+        if (autoWeekDelta) {
+          const diffDays = Math.round((newMonday.getTime() - oldMonday.getTime()) / 86400000);
+          const diffWeeks = Math.round(diffDays / 7);
+          w = Math.max(1, Math.trunc(Number(reh.minggu || 1)) + diffWeeks);
         }
-        this.workspace.rehabilitasi = {
-          ...clone(reh),
-          minggu: w,
-          bulan: Math.floor((w - 1) / 4) + 1,
-          mulai: toLocalIsoString(newMonday),
-          days: Array.from({ length: 7 }, () => defaultRehabDay()),
-          photoMeta: keptMeta,
-        };
+        reh.minggu = w;
+        reh.bulan = Math.floor((w - 1) / 4) + 1;
+        reh.mulai = toLocalIsoString(newMonday);
+        reh.days = Array.from({ length: 7 }, () => defaultRehabDay());
+        reh.photoMeta = keptMeta;
       }
+      this.commitUndoSnapshot();
       this.saveUserWorkspaceToIdb();
     }
 
     switchDailyDocDate(targetDate) {
-      this.recordUndoCheckpoint();
       const dd = this.workspace.dailyDoc;
       const oldKey = dateKeyLocal(dd.tanggal);
-      const newKey = dateKeyLocal(targetDate);
+      const newDt = parseLocalDate(targetDate);
+      const newKey = dateKeyLocal(newDt);
       if (oldKey === newKey) return;
 
       this.workspace.extras.archivedDatesDailyDoc = this.workspace.extras.archivedDatesDailyDoc || {};
       this.workspace.extras.archivedDatesDailyDoc[oldKey] = clone(dd);
-      this._movePhotosBetweenScopes('daily_doc', `daily_doc_date/${oldKey}`, { keepSource: false });
+      this._movePhotosBetweenScopes('daily_doc', `daily_doc_date/${oldKey}`, { keepSource: false, clearTargetFirst: true });
 
       const archived = this.workspace.extras.archivedDatesDailyDoc[newKey];
       if (archived) {
@@ -1024,25 +1567,26 @@
           ...defaultDailyDocProject(),
           pekerjaan: dd.pekerjaan,
           lokasi: dd.lokasi,
-          tahun: dd.tahun,
+          tahun: String(newDt.getFullYear()),
           tanggal: newKey,
           pages: [defaultDailyDocPage(1, (dd.pages && dd.pages[0] && dd.pages[0].sectionTitle) || undefined)],
           photoMeta: {},
         };
       }
+      this.commitUndoSnapshot();
       this.saveUserWorkspaceToIdb();
     }
 
     switchP050Date(targetDate) {
-      this.recordUndoCheckpoint();
       const p0 = this.workspace.progress050100;
       const oldKey = dateKeyLocal(p0.tanggal);
-      const newKey = dateKeyLocal(targetDate);
+      const newDt = parseLocalDate(targetDate);
+      const newKey = dateKeyLocal(newDt);
       if (oldKey === newKey) return;
 
       this.workspace.extras.archivedDates050100 = this.workspace.extras.archivedDates050100 || {};
       this.workspace.extras.archivedDates050100[oldKey] = clone(p0);
-      this._movePhotosBetweenScopes('p050100', `p050100_date/${oldKey}`, { keepSource: false });
+      this._movePhotosBetweenScopes('p050100', `p050100_date/${oldKey}`, { keepSource: false, clearTargetFirst: true });
 
       const archived = this.workspace.extras.archivedDates050100[newKey];
       if (archived) {
@@ -1053,13 +1597,14 @@
           ...defaultP050100Project(),
           pekerjaan: p0.pekerjaan,
           lokasi: p0.lokasi,
-          tahun: p0.tahun,
+          tahun: String(newDt.getFullYear()),
           colHeaders: [...(p0.colHeaders || ['DOKUMENTASI 0%', 'DOKUMENTASI 50%', 'DOKUMENTASI 100%'])],
           tanggal: newKey,
           pages: [defaultP050Page(1)],
           photoMeta: {},
         };
       }
+      this.commitUndoSnapshot();
       this.saveUserWorkspaceToIdb();
     }
 
@@ -1071,7 +1616,8 @@
           : moduleType === 'daily_doc'
             ? (this.workspace.extras.archivedDatesDailyDoc || {})
             : (this.workspace.extras.archivedDates050100 || {});
-      const curKey = moduleType === 'revit'
+      const isWeekly = moduleType === 'revit' || moduleType === 'rehab';
+      const curDateKey = moduleType === 'revit'
         ? dateKeyLocal(mondayOf(this.workspace.revitalisasi.mulai))
         : moduleType === 'rehab'
           ? dateKeyLocal(mondayOf(this.workspace.rehabilitasi.mulai))
@@ -1079,20 +1625,47 @@
             ? dateKeyLocal(this.workspace.dailyDoc.tanggal)
             : dateKeyLocal(this.workspace.progress050100.tanggal);
 
-      const keys = new Set([curKey, ...Object.keys(map)]);
+      // Deduplikasi W_yyyy-MM-dd dan yyyy-MM-dd
+      const byDateKey = new Map();
+      for (const rawK of Object.keys(map)) {
+        const normD = dateKeyLocal(parseLocalDate(rawK));
+        if (!byDateKey.has(normD) || rawK.startsWith('W_')) {
+          byDateKey.set(normD, { rawKey: rawK, item: map[rawK] });
+        }
+      }
+      if (!byDateKey.has(curDateKey)) {
+        byDateKey.set(curDateKey, { rawKey: isWeekly ? `W_${curDateKey}` : curDateKey, item: null });
+      }
+
       const out = [];
-      for (const k of keys) {
-        const isCurrent = k === curKey;
+      for (const [dKey, rec] of byDateKey.entries()) {
+        const isCurrent = dKey === curDateKey;
         const item = isCurrent
           ? (moduleType === 'revit' ? this.workspace.revitalisasi : moduleType === 'rehab' ? this.workspace.rehabilitasi : moduleType === 'daily_doc' ? this.workspace.dailyDoc : this.workspace.progress050100)
-          : map[k];
-        const scopePrefix = isCurrent
-          ? moduleType
-          : (moduleType === 'revit' ? `week_revit/${k}` : moduleType === 'rehab' ? `week_rehab/${k}` : moduleType === 'daily_doc' ? `daily_doc_date/${k}` : `p050100_date/${k}`);
-        const photoCount = Object.values(this.workspace.photos).filter((p) => p && !p.deleted && p.scope === scopePrefix && p.slotId !== 'ttd_ketua' && p.slotId !== 'ttd_pengawas').length;
+          : rec.item;
+        const scopes = isCurrent
+          ? [moduleType]
+          : (moduleType === 'revit'
+              ? [`week_revit/W_${dKey}`, `week_revit/${dKey}`]
+              : moduleType === 'rehab'
+                ? [`week_rehab/W_${dKey}`, `week_rehab/${dKey}`]
+                : moduleType === 'daily_doc'
+                  ? [`daily_doc_date/${dKey}`]
+                  : [`p050100_date/${dKey}`]);
+        const photoCount = Object.values(this.workspace.photos).filter((p) => {
+          if (!p || p.deleted || !scopes.includes(p.scope)) return false;
+          if (p.slotId === 'ttd_ketua' || p.slotId === 'ttd_pengawas') return false;
+          if (moduleType === 'rehab' && !String(p.slotId || '').toLowerCase().startsWith('rehab_h')) return false;
+          return true;
+        }).length;
+        const dt = parseLocalDate(dKey);
+        const shortLabel = isWeekly
+          ? `M${Number((item && item.minggu) || 1)} (${dt.getDate()}/${dt.getMonth() + 1})`
+          : formatShortDateId(dt);
         out.push({
-          key: k,
+          key: dKey,
           week: Number((item && item.minggu) || 1),
+          label: shortLabel,
           photoCount,
           isCurrent,
         });
@@ -1101,36 +1674,97 @@
       return out;
     }
 
+    // ---- Template Ruang Kustom (TEMPLATE SAYA) ----
+    saveCustomRoomTemplate({ name, description = '', rooms }) {
+      this.workspace.extras.customRoomTemplates = this.workspace.extras.customRoomTemplates || [];
+      const tpl = {
+        id: `tpl_room_${Date.now()}`,
+        name: String(name || 'Template Ruang').trim(),
+        description: String(description || '').trim(),
+        rooms: clone(rooms || []),
+        createdAt: toLocalIsoString(),
+      };
+      this.workspace.extras.customRoomTemplates.push(tpl);
+      this.commitUndoSnapshot();
+      this.saveUserWorkspaceToIdb();
+      return tpl;
+    }
+
+    deleteCustomRoomTemplate(id) {
+      const list = (this.workspace.extras && this.workspace.extras.customRoomTemplates) || [];
+      this.workspace.extras.customRoomTemplates = list.filter((t) => t.id !== id);
+      this.commitUndoSnapshot();
+      this.saveUserWorkspaceToIdb();
+    }
+
     // ---- Tanda Tangan (TTD Ketua & Pengawas) ----
-    async setTtd(isKetua, { hdDataUrl, thumbBase64, byteLength }) {
-      this.recordUndoCheckpoint();
+    async setTtd(isKetua, { hdDataUrl, thumbBase64, pngDataUrl, byteLength }, { revTarget = null, scope = 'revit' } = {}) {
+      const rev = revTarget || this.workspace.revitalisasi;
       const slotId = isKetua ? 'ttd_ketua' : 'ttd_pengawas';
       const fileName = `${slotId}.jpg`;
-      const mKey = photoManifestKey('revit', fileName);
+      const mKey = photoManifestKey(scope, fileName);
       this.workspace.photos[mKey] = {
-        scope: 'revit',
+        scope,
         fileName,
         slotId,
         hdDataUrl,
+        pngDataUrl: pngDataUrl || '',
         thumbBase64,
         driveId: '',
         fp: `${byteLength}_${Date.now()}`,
         updatedAt: toLocalIsoString(),
         deleted: false,
       };
-      if (isKetua) this.workspace.revitalisasi.sigKetuaMode = 'custom';
-      else this.workspace.revitalisasi.sigPengawasMode = 'custom';
+      if (isKetua) rev.sigKetuaMode = 'custom';
+      else rev.sigPengawasMode = 'custom';
+      this.commitUndoSnapshot();
       await this.saveUserWorkspaceToIdb();
     }
 
-    async setTtdMode(isKetua, mode) {
-      this.recordUndoCheckpoint();
-      if (isKetua) this.workspace.revitalisasi.sigKetuaMode = mode;
-      else this.workspace.revitalisasi.sigPengawasMode = mode;
+    async setTtdMode(isKetua, mode, { revTarget = null } = {}) {
+      const rev = revTarget || this.workspace.revitalisasi;
+      if (isKetua) rev.sigKetuaMode = mode;
+      else rev.sigPengawasMode = mode;
+      this.commitUndoSnapshot();
       await this.saveUserWorkspaceToIdb();
     }
 
-    // ---- Backup & Restore Lokal JSON ----
+    // ---- Backup & Restore Lokal (.zip Kompatibel Android + .json) ----
+    exportLocalBackupZipBlob() {
+      const Z = global.SiteZip;
+      const rev = this.workspace.revitalisasi;
+      const entries = [];
+      entries.push({
+        name: 'project.json',
+        data: JSON.stringify(rev, null, 2),
+      });
+      entries.push({
+        name: 'workspace_pwa.json',
+        data: JSON.stringify({
+          exportedAt: toLocalIsoString(),
+          username: this.currentUser ? this.currentUser.username : '',
+          revitalisasi: this.workspace.revitalisasi,
+          rehabilitasi: this.workspace.rehabilitasi,
+          dailyDoc: this.workspace.dailyDoc,
+          progress050100: this.workspace.progress050100,
+          extras: this.workspace.extras,
+        }, null, 2),
+      });
+      for (const p of Object.values(this.workspace.photos || {})) {
+        if (!p || p.deleted) continue;
+        const src = p.hdDataUrl || (p.thumbBase64 ? `data:image/jpeg;base64,${p.thumbBase64}` : '');
+        const bytes = Z.dataUrlToUint8Array(src);
+        if (!bytes || !bytes.length) continue;
+        if (p.scope === 'revit') {
+          entries.push({ name: `photos/${p.fileName}`, data: bytes });
+        } else {
+          entries.push({ name: `pwa_photos/${p.scope}/${p.fileName}`, data: bytes });
+        }
+      }
+      const zipBytes = Z.buildZipBytes(entries);
+      return new Blob([zipBytes], { type: 'application/zip' });
+    }
+
     exportLocalBackupBlob() {
       const payload = {
         exportedAt: toLocalIsoString(),
@@ -1140,25 +1774,140 @@
       return new Blob([JSON.stringify(payload)], { type: 'application/json' });
     }
 
+    async inspectLocalBackupFile(file) {
+      if (!file) throw new Error('Tidak ada berkas yang dipilih.');
+      const name = String(file.name || '').toLowerCase();
+      if (name.endsWith('.zip')) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const entries = await global.SiteZip.readZipBytes(buf);
+        const projEnt = entries.get('project.json');
+        const wsEnt = entries.get('workspace_pwa.json');
+        if (!projEnt && !wsEnt) {
+          throw new Error('Berkas ZIP tidak berisi project.json / workspace_pwa.json yang valid.');
+        }
+        const project = projEnt ? JSON.parse(global.SiteZip.utf8ToStr(projEnt.data)) : null;
+        const wsExtra = wsEnt ? JSON.parse(global.SiteZip.utf8ToStr(wsEnt.data)) : null;
+        const photos = {};
+        let photoCount = 0;
+        for (const [lowerPath, ent] of entries.entries()) {
+          if (lowerPath.endsWith('.jpg') || lowerPath.endsWith('.jpeg') || lowerPath.endsWith('.png')) {
+            const b64 = global.SiteZip.uint8ArrayToBase64(ent.data);
+            const mime = lowerPath.endsWith('.png') ? 'image/png' : 'image/jpeg';
+            const dataUrl = `data:${mime};base64,${b64}`;
+            if (lowerPath.startsWith('pwa_photos/')) {
+              const rest = ent.name.slice('pwa_photos/'.length);
+              const lastSlash = rest.lastIndexOf('/');
+              if (lastSlash > 0) {
+                const scope = rest.slice(0, lastSlash);
+                const fileName = rest.slice(lastSlash + 1);
+                const slotId = fileName.replace(/\.(jpe?g|png)$/i, '');
+                photos[photoManifestKey(scope, `${slotId}.jpg`)] = { scope, fileName: `${slotId}.jpg`, slotId, hdDataUrl: dataUrl, thumbBase64: mime === 'image/jpeg' ? b64 : '', deleted: false, updatedAt: toLocalIsoString() };
+                photoCount++;
+              }
+            } else {
+              const baseName = ent.name.split('/').pop() || ent.name;
+              const slotId = baseName.replace(/\.(jpe?g|png)$/i, '');
+              photos[photoManifestKey('revit', `${slotId}.jpg`)] = { scope: 'revit', fileName: `${slotId}.jpg`, slotId, hdDataUrl: dataUrl, thumbBase64: mime === 'image/jpeg' ? b64 : '', deleted: false, updatedAt: toLocalIsoString() };
+              if (slotId !== 'ttd_ketua' && slotId !== 'ttd_pengawas') photoCount++;
+            }
+          }
+        }
+        const rev = project || (wsExtra && wsExtra.revitalisasi) || defaultRevitalisasiProject(this.revitConfig);
+        return {
+          kind: 'zip',
+          school: rev.school || '-',
+          minggu: rev.minggu || 1,
+          bulan: rev.bulan || 1,
+          mulai: rev.mulai || toLocalIsoString(mondayOf(new Date())),
+          photoCount,
+          project: rev,
+          workspaceExtra: wsExtra,
+          photos,
+        };
+      }
+
+      // Fallback .json
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const ws = parsed && parsed.workspace ? parsed.workspace : parsed;
+      if (!ws || typeof ws !== 'object' || !ws.revitalisasi) {
+        throw new Error('Berkas backup (.json/.zip) tidak valid.');
+      }
+      const rev = ws.revitalisasi;
+      const photoCount = Object.values(ws.photos || {}).filter((p) => p && !p.deleted && p.slotId !== 'ttd_ketua' && p.slotId !== 'ttd_pengawas').length;
+      return {
+        kind: 'json',
+        school: rev.school || '-',
+        minggu: rev.minggu || 1,
+        bulan: rev.bulan || 1,
+        mulai: rev.mulai || toLocalIsoString(mondayOf(new Date())),
+        photoCount,
+        workspace: ws,
+      };
+    }
+
+    async applyInspectedBackup(preview) {
+      if (!preview) return;
+      await this._saveLocalSnapshot('Backup otomatis sebelum Restore');
+      if (preview.kind === 'zip') {
+        const base = createEmptyWorkspace(this.revitConfig);
+        if (preview.workspaceExtra) {
+          this.workspace = {
+            ...base,
+            revitalisasi: { ...base.revitalisasi, ...clone(preview.project) },
+            rehabilitasi: preview.workspaceExtra.rehabilitasi ? { ...base.rehabilitasi, ...clone(preview.workspaceExtra.rehabilitasi) } : this.workspace.rehabilitasi,
+            dailyDoc: preview.workspaceExtra.dailyDoc ? { ...base.dailyDoc, ...clone(preview.workspaceExtra.dailyDoc) } : this.workspace.dailyDoc,
+            progress050100: preview.workspaceExtra.progress050100 ? { ...base.progress050100, ...clone(preview.workspaceExtra.progress050100) } : this.workspace.progress050100,
+            extras: { ...base.extras, ...(preview.workspaceExtra.extras || {}) },
+            photos: { ...this.workspace.photos, ...(preview.photos || {}) },
+          };
+        } else {
+          this.workspace.revitalisasi = {
+            ...defaultRevitalisasiProject(this.revitConfig),
+            ...clone(preview.project),
+            mulai: toLocalIsoString(mondayOf(preview.project.mulai || new Date())),
+            days: Array.from({ length: 7 }, (_, i) => normalizeRevitDay(preview.project.days && preview.project.days[i])),
+          };
+          for (const [mKey, p] of Object.entries(preview.photos || {})) {
+            this.workspace.photos[mKey] = p;
+          }
+        }
+      } else {
+        const base = createEmptyWorkspace(this.revitConfig);
+        this.workspace = { ...base, ...clone(preview.workspace), extras: { ...base.extras, ...((preview.workspace && preview.workspace.extras) || {}) } };
+      }
+      this.workspace.revitalisasi.days = Array.from({ length: 7 }, (_, i) => normalizeRevitDay(this.workspace.revitalisasi.days && this.workspace.revitalisasi.days[i]));
+      this.commitUndoSnapshot();
+      await this.saveUserWorkspaceToIdb();
+    }
+
     async importLocalBackupText(jsonText) {
       const parsed = JSON.parse(jsonText);
       const ws = parsed && parsed.workspace ? parsed.workspace : parsed;
       if (!ws || typeof ws !== 'object' || !ws.revitalisasi) {
         throw new Error('Berkas backup tidak valid.');
       }
-      this.recordUndoCheckpoint();
-      const base = createEmptyWorkspace(this.revitConfig);
-      this.workspace = { ...base, ...ws, extras: { ...base.extras, ...(ws.extras || {}) } };
-      await this.saveUserWorkspaceToIdb();
+      await this.applyInspectedBackup({ kind: 'json', workspace: ws });
     }
 
-    // ---- Sesi Tunggal ----
+    // ---- Sesi Tunggal & Pemantauan Akun ----
     startSessionHeartbeat() {
       this.stopSessionHeartbeat();
-      if (!this.currentUser || this.isAdmin(this.currentUser)) return;
-      this._heartbeatTimer = setInterval(() => {
-        this.checkActiveSessionNow().catch(() => {});
-      }, 8000);
+      if (!this.currentUser) return;
+      if (!this.isAdmin(this.currentUser)) {
+        this._heartbeatTimer = setInterval(() => {
+          this.checkActiveSessionNow().catch(() => {});
+        }, 8000);
+      }
+      // Sinkronisasi & cek status akun berkala tiap 35 detik (+ jitter)
+      const intervalMs = 35000 + Math.floor(Math.random() * 8000);
+      this._bgSyncTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        this.refreshCurrentUserStatus().catch(() => {});
+        if (!this.isAdmin(this.currentUser) && !this.activeEditingSubmission && navigator.onLine) {
+          this.flushPendingSyncQueue().catch(() => {});
+        }
+      }, intervalMs);
     }
 
     stopSessionHeartbeat() {
@@ -1166,6 +1915,63 @@
         clearInterval(this._heartbeatTimer);
         this._heartbeatTimer = null;
       }
+      if (this._bgSyncTimer) {
+        clearInterval(this._bgSyncTimer);
+        this._bgSyncTimer = null;
+      }
+    }
+
+    async refreshCurrentUserStatus() {
+      const u = this.currentUser;
+      if (!u || !navigator.onLine) return;
+      try {
+        const users = await this.fetchAllUsers();
+        const fresh = users.find((x) => x.id === u.id || x.username.toLowerCase() === u.username.toLowerCase());
+        if (!fresh) return;
+        if (!fresh.active) {
+          await this.logout();
+          const msg = `Akun @${u.username} telah dinonaktifkan oleh Superadmin.`;
+          this.notifyLocal('Akun Dinonaktifkan', msg);
+          this._emitAccountEvent({ type: 'deactivated', message: msg });
+          for (const cb of this._listeners) cb(msg);
+          return;
+        }
+        const roleChanged = String(fresh.role || '') !== String(u.role || '');
+        const permChanged = JSON.stringify(fresh.allowedPrograms || []) !== JSON.stringify(u.allowedPrograms || []);
+        if (roleChanged || permChanged || fresh.displayName !== u.displayName) {
+          this.currentUser = { ...this.currentUser, role: fresh.role, allowedPrograms: fresh.allowedPrograms, displayName: fresh.displayName, avatarType: fresh.avatarType, avatarBase64: fresh.avatarBase64 };
+          await this._saveAuthCfg();
+          if (roleChanged) {
+            const msg = `Peran akun Anda diperbarui menjadi ${String(fresh.role || 'user').toUpperCase()}.`;
+            this.notifyLocal('Perubahan Peran Akun', msg);
+            this._emitAccountEvent({ type: 'role_changed', message: msg });
+          }
+        }
+      } catch (_) {}
+    }
+
+    notifyLocal(title, body) {
+      try {
+        if (typeof Notification === 'undefined') return;
+        if (Notification.permission === 'granted') {
+          if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+            navigator.serviceWorker.ready.then((reg) => {
+              if (reg && reg.showNotification) reg.showNotification(title, { body, icon: './icons/icon-192.png' });
+              else new Notification(title, { body, icon: './icons/icon-192.png' });
+            }).catch(() => {});
+          } else {
+            new Notification(title, { body, icon: './icons/icon-192.png' });
+          }
+        }
+      } catch (_) {}
+    }
+
+    async requestNotificationPermission() {
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          await Notification.requestPermission();
+        }
+      } catch (_) {}
     }
 
     async claimActiveSession(user) {
@@ -1219,10 +2025,11 @@
       const devLabel = String(remoteSession.deviceName || remoteSession.deviceId || 'perangkat lain').trim();
       const msg =
         `Akun @${kickedUser.username} baru saja masuk dari ${devLabel}. ` +
-        `Sesi di iPhone PWA ini otomatis terputus agar data dan foto tidak bertabrakan.\n\n` +
-        `Login kembali jika ingin menyambungkan lagi akun ini ke iPhone ini.`;
+        `Sesi di perangkat ini otomatis terputus agar data dan foto tidak bertabrakan.\n\n` +
+        `Login kembali jika ingin menyambungkan lagi akun ini ke perangkat ini.`;
       this.currentUser = null;
       this.sessionToken = '';
+      this.sessionExpiresAt = '';
       this.sessionKickedMessage = msg;
       await this._saveAuthCfg();
       for (const cb of this._listeners) cb(msg);
@@ -1237,69 +2044,151 @@
       return msg;
     }
 
-    // ---- Auth & Profil ----
+    // ---- Auth & Profil (Firebase + Google Sheets Fallback + Cache Offline) ----
+    _normalizeUserObj(k, v) {
+      return {
+        id: String((v && v.id) || k || ''),
+        username: String((v && v.username) || '').trim(),
+        password: String((v && (v.password || v.passwordHash)) || '').trim(),
+        displayName: String((v && (v.displayName || v.username)) || '').trim(),
+        role: String((v && v.role) || 'user'),
+        allowedPrograms: Array.isArray(v && v.allowedPrograms) ? v.allowedPrograms : ['revitalisasi', 'rehabilitasi', 'custom'],
+        active: !(v && v.active === false),
+        avatarType: String((v && v.avatarType) || 'male'),
+        avatarBase64: String((v && v.avatarBase64) || ''),
+        updatedAt: String((v && v.updatedAt) || ''),
+      };
+    }
+
     async fetchAllUsers() {
-      const rawUsers = await this._fbGet('users');
       const mapByUname = new Map();
-      if (rawUsers && typeof rawUsers === 'object') {
-        for (const [k, v] of Object.entries(rawUsers)) {
+      const mergeList = (entries) => {
+        for (const [k, v] of entries) {
           if (!v || typeof v !== 'object') continue;
-          const u = {
-            id: v.id || k,
-            username: String(v.username || '').trim(),
-            password: String(v.password || v.passwordHash || '').trim(),
-            displayName: String(v.displayName || v.username || '').trim(),
-            role: String(v.role || 'user'),
-            allowedPrograms: Array.isArray(v.allowedPrograms) ? v.allowedPrograms : ['revitalisasi', 'rehabilitasi', 'custom'],
-            active: v.active !== false,
-            avatarType: String(v.avatarType || 'male'),
-            avatarBase64: String(v.avatarBase64 || ''),
-          };
+          const u = this._normalizeUserObj(k, v);
           const key = u.username.toLowerCase();
           if (!key) continue;
           const prev = mapByUname.get(key);
-          if (!prev || (!prev.active && u.active)) mapByUname.set(key, u);
+          // Tie-breaker persis lib/firebase_service.dart:254-256 (entri terbaru menimpa jika status active sama)
+          if (!prev || (!prev.active && u.active) || (prev.active === u.active)) {
+            mapByUname.set(key, u);
+          }
         }
+      };
+
+      let fbOk = false;
+      try {
+        const rawUsers = await this._fbGet('users');
+        if (rawUsers && typeof rawUsers === 'object') {
+          mergeList(Object.entries(rawUsers));
+          fbOk = true;
+        }
+      } catch (_) {}
+
+      if (!fbOk || mapByUname.size === 0) {
+        try {
+          const shRes = await this._appsGet({ action: 'getUsers' });
+          const list = Array.isArray(shRes && shRes.users) ? shRes.users : [];
+          mergeList(list.map((u, i) => [u.id || `sh_${i}`, u]));
+        } catch (_) {}
       }
-      return Array.from(mapByUname.values());
+
+      if (mapByUname.size > 0) {
+        const out = Array.from(mapByUname.values());
+        idbSet('cached_users', out).catch(() => {});
+        return out;
+      }
+      const cached = await idbGet('cached_users', []);
+      return Array.isArray(cached) ? cached : [];
     }
 
-    async login(username, password) {
+    async login(username, password, { onProgress = null } = {}) {
       const uname = String(username || '').trim().toLowerCase();
       if (!uname || !password) throw new Error('Username dan kata sandi wajib diisi.');
 
-      const userList = await this.fetchAllUsers();
+      if (onProgress) onProgress('Memeriksa akun di Cloud...');
       const hash = await hashPassword(password);
-      const matches = userList.filter((u) => u.username.toLowerCase() === uname);
-      if (!matches.length) throw new Error('Nama pengguna atau kata sandi salah.');
+      let found = null;
 
-      const valid = matches.filter((u) => u.password === password || u.password === hash || u.password === '');
-      if (!valid.length) throw new Error('Nama pengguna atau kata sandi salah.');
+      // 1. Firebase + Sheets merged user list
+      try {
+        const userList = await this.fetchAllUsers();
+        const matches = userList.filter((u) => u.username.toLowerCase() === uname);
+        const valid = matches.filter((u) => u.password === password || u.password === hash || u.password === '');
+        if (valid.length) found = valid.find((u) => u.active) || valid[0];
+      } catch (_) {}
 
-      const found = valid.find((u) => u.active) || valid[0];
+      // 2. Fallback Apps Script action=login langsung
+      if (!found) {
+        try {
+          if (onProgress) onProgress('Mencoba verifikasi lewat Google Spreadsheet...');
+          const res = await this._appsPost({ action: 'login', username: uname, password });
+          if (res && res.ok && res.user) {
+            found = this._normalizeUserObj(res.user.id || `sh_${Date.now()}`, res.user);
+          }
+        } catch (_) {}
+      }
+
+      // 3. Fallback cache lokal offline
+      if (!found) {
+        const cached = await idbGet('cached_users', []);
+        if (Array.isArray(cached)) {
+          const matches = cached.filter((u) => String(u.username || '').toLowerCase() === uname);
+          const valid = matches.filter((u) => u.password === password || u.password === hash);
+          if (valid.length) found = valid.find((u) => u.active) || valid[0];
+        }
+      }
+
+      if (!found) throw new Error('Nama pengguna atau kata sandi salah.');
       if (!found.active) throw new Error('Akun Anda masih menunggu persetujuan (ACC) Superadmin.');
 
       this.currentUser = { ...found, password };
+      this.lastUsername = found.username;
+      this.sessionExpiresAt = new Date(Date.now() + 30 * 86400000).toISOString();
       this.sessionKickedMessage = '';
+      if (onProgress) onProgress('Memuat workspace lokal...');
       await this.loadUserWorkspaceFromIdb(this.currentUser);
-      await this.claimActiveSession(this.currentUser);
+      this.pendingSyncQueue = await idbGet(this._queueIdbKey(this.currentUser), []);
+      this.localSnapshots = await idbGet(this._snapIdbKey(this.currentUser), []);
+
+      if (onProgress) onProgress('Mendaftarkan sesi aktif perangkat...');
+      try { await this.claimActiveSession(this.currentUser); } catch (_) {}
       await this._saveAuthCfg();
+
       if (!this.isAdmin(this.currentUser)) {
-        await this.syncFromCloud({ downloadMissingDrive: false });
+        if (onProgress) onProgress('Menarik data & foto dari Cloud...');
+        try { await this.syncFromCloud({ downloadMissingDrive: false }); } catch (_) {}
       }
       this.startSessionHeartbeat();
       return this.currentUser;
     }
 
-    async register({ displayName, username, password }) {
+    async register({ displayName, username, password, confirmPassword = null }) {
       const uname = String(username || '').trim();
-      if (!uname || !password) throw new Error('Username dan kata sandi wajib diisi.');
+      const dname = String(displayName || '').trim();
+      if (!dname) throw new Error('Nama lengkap wajib diisi.');
+      if (!uname) throw new Error('Username wajib diisi.');
+      if (/\s/.test(uname)) throw new Error('Username tidak boleh mengandung spasi.');
+      if (!password || String(password).length < 3) throw new Error('Kata sandi minimal 3 karakter.');
+      if (confirmPassword !== null && password !== confirmPassword) {
+        throw new Error('Konfirmasi kata sandi tidak cocok.');
+      }
+
+      try {
+        const existing = await this.fetchAllUsers();
+        if (existing.some((u) => u.username.toLowerCase() === uname.toLowerCase())) {
+          throw new Error(`Username "@${uname}" sudah terdaftar. Gunakan username lain.`);
+        }
+      } catch (e) {
+        if (e && /sudah terdaftar/i.test(String(e.message || ''))) throw e;
+      }
+
       const newUser = {
         id: `usr-${Date.now()}`,
         username: uname,
         password,
         passwordHash: await hashPassword(password),
-        displayName: String(displayName || uname).trim(),
+        displayName: dname,
         role: 'user',
         allowedPrograms: ['revitalisasi', 'rehabilitasi', 'custom'],
         active: false,
@@ -1310,6 +2199,40 @@
       await this._fbPut(`users/${newUser.id}`, newUser);
       this._appsPost({ action: 'registerUser', user: newUser }).catch(() => {});
       return newUser;
+    }
+
+    async resetPassword({ username, newPassword, confirmPassword = null }) {
+      const uname = String(username || '').trim();
+      if (!uname) throw new Error('Username wajib diisi.');
+      if (!newPassword || String(newPassword).length < 3) throw new Error('Kata sandi baru minimal 3 karakter.');
+      if (confirmPassword !== null && newPassword !== confirmPassword) {
+        throw new Error('Konfirmasi kata sandi tidak cocok.');
+      }
+
+      const users = await this.fetchAllUsers();
+      const target = users.find((u) => u.username.toLowerCase() === uname.toLowerCase());
+      if (!target) throw new Error(`Akun "@${uname}" tidak ditemukan.`);
+
+      const updated = {
+        ...target,
+        password: newPassword,
+        passwordHash: await hashPassword(newPassword),
+        updatedAt: toLocalIsoString(),
+      };
+      await this._fbPut(`users/${updated.id}`, updated);
+      await this._appsPost({
+        action: 'resetPassword',
+        username: target.username,
+        newPassword,
+        passwordHash: updated.passwordHash,
+      }).catch(() => {});
+      const cached = await idbGet('cached_users', []);
+      if (Array.isArray(cached)) {
+        const idx = cached.findIndex((x) => x.id === updated.id || String(x.username || '').toLowerCase() === uname.toLowerCase());
+        if (idx >= 0) cached[idx] = updated; else cached.push(updated);
+        idbSet('cached_users', cached).catch(() => {});
+      }
+      return updated;
     }
 
     async upsertUserCloud(user) {
@@ -1331,7 +2254,11 @@
       return payload;
     }
 
-    async deleteUserCloud(userId) {
+    async deleteUserCloud(userId, targetUsername = '') {
+      const low = String(targetUsername || '').trim().toLowerCase();
+      if (low === 'admin' || low === 'superadmin') {
+        throw new Error('Akun bawaan admin/superadmin tidak boleh dihapus.');
+      }
       await this._fbDelete(`users/${userId}`);
       this._appsPost({ action: 'deleteUser', userId }).catch(() => {});
     }
@@ -1349,6 +2276,7 @@
       const u = this.currentUser;
       const tok = this.sessionToken;
       this.stopSessionHeartbeat();
+      if (this.activeEditingSubmission) this.exitAdminReviewMode();
       await this.saveUserWorkspaceToIdb();
       if (u && !this.isAdmin(u) && tok) {
         try {
@@ -1360,21 +2288,134 @@
       }
       this.currentUser = null;
       this.sessionToken = '';
+      this.sessionExpiresAt = '';
       this.sessionKickedMessage = '';
       await this._saveAuthCfg();
     }
 
+    // ---- Mode Periksa Admin (Buka & Periksa Kiriman User) ----
+    async beginAdminReviewMode(sub, { onProgress = null } = {}) {
+      if (!sub || !sub.payloadJson) throw new Error('Data kiriman tidak valid.');
+      if (!this.activeEditingSubmission) {
+        this._stashedAdminWorkspace = clone(this.workspace);
+      }
+      this.activeEditingSubmission = clone(sub);
+      await this.restoreSubmissionToLocal(sub, { downloadDriveHd: true, onProgress, skipIdbSave: true });
+      this.initHistoryBaseline();
+      return this.activeEditingSubmission;
+    }
+
+    exitAdminReviewMode() {
+      this.activeEditingSubmission = null;
+      if (this._stashedAdminWorkspace) {
+        this.workspace = this._stashedAdminWorkspace;
+        this._stashedAdminWorkspace = null;
+        this.initHistoryBaseline();
+      }
+    }
+
     // ---- Cloud Workspace Sync & Multi-Device Restore ----
-    async downloadPhotoFromDrive(fileId) {
+    async downloadPhotoFromDrive(fileId, { bypassCache = false } = {}) {
       if (!fileId) return '';
-      if (this._driveCache.has(fileId)) return this._driveCache.get(fileId);
+      if (!bypassCache && this._driveCache.has(fileId)) return this._driveCache.get(fileId);
       const dl = await this._appsGet({ action: 'downloadPhoto', fileId });
       if (dl && dl.ok && dl.base64) {
-        const dataUrl = `data:image/jpeg;base64,${dl.base64}`;
+        const mime = dl.mimeType || 'image/jpeg';
+        const dataUrl = `data:${mime};base64,${dl.base64}`;
         this._driveCache.set(fileId, dataUrl);
         return dataUrl;
       }
       return '';
+    }
+
+    async uploadDocumentToDrive({ fileName, base64, mimeType, dayFolder, clientUuid }) {
+      if (!base64) return null;
+      const res = await this._appsPost({
+        action: 'uploadPhoto',
+        filename: fileName,
+        base64,
+        mimeType,
+        dayFolder,
+        clientUuid,
+      });
+      if (!res || !res.ok || !res.fileId) {
+        throw new Error((res && res.error) || 'Gagal mengunggah dokumen ke Drive');
+      }
+      const fileUrl = res.fileUrl || `https://drive.google.com/file/d/${res.fileId}/view`;
+      return { fileId: res.fileId, fileUrl, folderUrl: res.folderUrl || '' };
+    }
+
+    async repairSubmissionPhotos(sub, { onProgress = null } = {}) {
+      if (!sub || !sub.id) return { ok: false, message: 'Kiriman tidak valid.' };
+      try {
+        if (onProgress) onProgress('Mengambil data kiriman terbaru dari Cloud...');
+        const fresh = await this._fbGet(`submissions/${sanitizeKeyPart(sub.id)}`).catch(() => null);
+        const target = (fresh && typeof fresh === 'object') ? { ...sub, ...fresh, id: sub.id } : sub;
+        const driveMap = (target.photoDriveMap && typeof target.photoDriveMap === 'object') ? target.photoDriveMap : {};
+        const entries = Object.entries(driveMap).filter(([k, fid]) => fid && !isSidecarPhotoKey(k));
+        if (!entries.length) {
+          return { ok: false, message: 'Tidak ada foto Google Drive yang terdaftar pada kiriman ini.' };
+        }
+        let okCount = 0;
+        const scope = target.programType === 'dok_harian'
+          ? 'daily_doc'
+          : target.programType === '0_50_100'
+            ? 'p050100'
+            : target.programType === 'rehabilitasi'
+              ? 'rehab'
+              : (target.programType === 'custom' && target.payloadJson && target.payloadJson.id ? `custom/${target.payloadJson.id}` : 'revit');
+
+        for (let i = 0; i < entries.length; i++) {
+          const [k, fid] = entries[i];
+          if (onProgress) onProgress(`Memuat ulang foto asli ${i + 1}/${entries.length} dari Drive...`);
+          this._driveCache.delete(fid);
+          try {
+            const hd = await this.downloadPhotoFromDrive(fid, { bypassCache: true });
+            if (hd) {
+              const slotId = k.replace(/\.(jpe?g|png)$/i, '');
+              const fileName = `${slotId}.jpg`;
+              const mKey = photoManifestKey(scope, fileName);
+              const thumb = global.SitePhoto && global.SitePhoto.encodeThumbnailFromDataUrl
+                ? await global.SitePhoto.encodeThumbnailFromDataUrl(hd)
+                : '';
+              this.workspace.photos[mKey] = {
+                ...(this.workspace.photos[mKey] || {}),
+                scope,
+                fileName,
+                slotId,
+                hdDataUrl: hd,
+                thumbBase64: thumb || (this.workspace.photos[mKey] && this.workspace.photos[mKey].thumbBase64) || '',
+                driveId: String(fid),
+                deleted: false,
+                updatedAt: toLocalIsoString(),
+              };
+              okCount++;
+            }
+          } catch (_) {}
+        }
+        return {
+          ok: okCount > 0,
+          count: okCount,
+          total: entries.length,
+          message: okCount > 0
+            ? `Berhasil memuat ulang ${okCount}/${entries.length} foto HD asli dari Google Drive.`
+            : 'Gagal memuat ulang foto dari Google Drive.',
+        };
+      } catch (e) {
+        return { ok: false, message: `Gagal memperbaiki foto: ${e.message || e}` };
+      }
+    }
+
+    async organizeDriveFolders() {
+      const res = await this._appsPost({ action: 'organizeDriveFolders' });
+      if (!res || !res.ok) throw new Error((res && res.error) || 'Gagal merapikan folder Drive.');
+      return res;
+    }
+
+    async formatSpreadsheet() {
+      const res = await this._appsPost({ action: 'formatSpreadsheet' });
+      if (!res || !res.ok) throw new Error((res && res.error) || 'Gagal merapikan tabel Spreadsheet.');
+      return res;
     }
 
     _applyWorkspacePayload(ws) {
@@ -1428,6 +2469,7 @@
 
       this.workspace.extras = {
         customPrograms: Array.isArray(ws.customPrograms) ? ws.customPrograms : (this.workspace.extras.customPrograms || []),
+        customRoomTemplates: Array.isArray(ws.customRoomTemplates) ? ws.customRoomTemplates : (this.workspace.extras.customRoomTemplates || []),
         archivedWeeksRevit: { ...(this.workspace.extras.archivedWeeksRevit || {}), ...(ws.archivedWeeksRevit || {}) },
         archivedWeeksRehab: { ...(this.workspace.extras.archivedWeeksRehab || {}), ...(ws.archivedWeeksRehab || {}) },
         archivedDatesDailyDoc: { ...(this.workspace.extras.archivedDatesDailyDoc || {}), ...(ws.archivedDatesDailyDoc || {}) },
@@ -1444,7 +2486,8 @@
         if (sep <= 0) continue;
         const scope = mKey.slice(0, sep);
         const fileName = mKey.slice(sep + 2);
-        const slotId = fileName.replace(/\.jpg$/i, '');
+        if (isSidecarPhotoKey(fileName)) continue;
+        const slotId = fileName.replace(/\.(jpe?g|png)$/i, '');
         if (val.deleted === true) {
           delete this.workspace.photos[mKey];
           continue;
@@ -1463,7 +2506,7 @@
       }
 
       for (const [tKey, b64] of Object.entries(thumbs)) {
-        if (!b64 || typeof b64 !== 'string') continue;
+        if (!b64 || typeof b64 !== 'string' || isSidecarPhotoKey(tKey)) continue;
         const { scope, slotId } = resolveThumbScope(tKey);
         const fileName = `${slotId}.jpg`;
         const mKey = photoManifestKey(scope, fileName);
@@ -1482,30 +2525,53 @@
       return count;
     }
 
-    async syncFromCloud({ downloadMissingDrive = false } = {}) {
+    async syncFromCloud({ downloadMissingDrive = false, forceOverwrite = false, onProgress = null } = {}) {
       const u = this.currentUser;
-      if (!u) return 0;
+      if (!u || this.activeEditingSubmission) return 0;
       const ws = await this._fbGet(`workspaces/${sanitizeKeyPart(u.id)}`).catch(() => null);
       if (!ws || typeof ws !== 'object') return 0;
 
+      // Proteksi konflik: jangan timpa edit lokal yang lebih baru atau hapus foto lokal jika cloud kosong
+      const localPhotos = Object.values(this.workspace.photos || {}).filter((p) => p && !p.deleted && p.slotId !== 'ttd_ketua' && p.slotId !== 'ttd_pengawas').length;
+      const cloudPhotos = Object.values(ws.workspacePhotos || {}).filter((p) => p && !p.deleted).length + Object.keys(ws.photoThumbnails || {}).length;
+      const localEditMs = this.workspace.lastLocalEditAt ? Date.parse(this.workspace.lastLocalEditAt) : 0;
+      const cloudEditMs = ws.updatedAt ? Date.parse(ws.updatedAt) : 0;
+
+      if (!forceOverwrite && localPhotos > 0 && cloudPhotos === 0 && ws.updatedByDeviceId !== this.deviceId) {
+        this.lastCloudSyncNotice = 'Sinkronisasi otomatis ditahan karena Cloud belum berisi foto sementara perangkat ini memiliki foto lokal.';
+        return 0;
+      }
+      if (!forceOverwrite && localEditMs > 0 && cloudEditMs > 0 && localEditMs > cloudEditMs + 2000 && ws.updatedByDeviceId === this.deviceId) {
+        return 0;
+      }
+
+      await this._saveLocalSnapshot('Backup otomatis (.pre_sync)');
       let photoUpdatedCount = this._applyWorkspacePayload(ws);
       if (downloadMissingDrive) {
         const missing = Object.entries(this.workspace.photos)
-          .filter(([, p]) => !p.deleted && p.driveId && !p.thumbBase64 && !p.hdDataUrl);
-        for (const [mKey, p] of missing.slice(0, 30)) {
+          .filter(([, p]) => !p.deleted && p.driveId && !p.hdDataUrl);
+        this.cloudSyncProgress = { active: missing.length > 0, done: 0, total: missing.length, message: `Mengunduh foto HD (0/${missing.length})...` };
+        for (let i = 0; i < missing.length; i++) {
+          const [mKey, p] = missing[i];
+          this.cloudSyncProgress = { active: true, done: i, total: missing.length, message: `Mengunduh foto HD (${i + 1}/${missing.length})...` };
+          if (onProgress) onProgress(this.cloudSyncProgress);
           try {
             const dataUrl = await this.downloadPhotoFromDrive(p.driveId);
             if (dataUrl) {
               p.hdDataUrl = dataUrl;
-              p.thumbBase64 = await global.SitePhoto.encodeThumbnailFromDataUrl(dataUrl);
+              if (!p.thumbBase64 && global.SitePhoto && global.SitePhoto.encodeThumbnailFromDataUrl) {
+                p.thumbBase64 = await global.SitePhoto.encodeThumbnailFromDataUrl(dataUrl);
+              }
               this.workspace.photos[mKey] = p;
               photoUpdatedCount++;
             }
           } catch (_) {}
         }
+        this.cloudSyncProgress = { active: false, done: missing.length, total: missing.length, message: '' };
       }
 
       this.workspace.lastSyncedAt = ws.updatedAt || toLocalIsoString();
+      this.lastCloudSyncNotice = `Tersinkronisasi dari Cloud (${ws.updatedByDeviceName || 'perangkat lain'}) • ${photoUpdatedCount} foto diperbarui.`;
       await this.saveUserWorkspaceToIdb();
       this.initHistoryBaseline();
       return photoUpdatedCount;
@@ -1522,6 +2588,10 @@
         const devName = String(v.updatedByDeviceName || devId);
         const wp = v.workspacePhotos && typeof v.workspacePhotos === 'object' ? Object.values(v.workspacePhotos).filter((x) => x && !x.deleted).length : 0;
         const th = v.photoThumbnails && typeof v.photoThumbnails === 'object' ? Object.keys(v.photoThumbnails).length : 0;
+        const metaCount = Object.keys((v.revitalisasi && v.revitalisasi.photoMeta) || {}).length +
+          Object.keys((v.rehabilitasi && v.rehabilitasi.photoMeta) || {}).length +
+          Object.keys((v.dailyDoc && v.dailyDoc.photoMeta) || {}).length +
+          Object.keys((v.progress050100 && v.progress050100.photoMeta) || {}).length;
         out.push({
           deviceId: devId,
           deviceName: devName,
@@ -1529,6 +2599,7 @@
           updatedAt: String(v.updatedAt || ''),
           school: String((v.revitalisasi && v.revitalisasi.school) || (v.rehabilitasi && v.rehabilitasi.namaPekerjaan) || '-'),
           photoCount: Math.max(wp, th),
+          metaPhotoCount: metaCount,
           rawWorkspace: v,
         });
       }
@@ -1537,40 +2608,87 @@
     }
 
     async restoreDeviceBackup(rawWorkspace) {
-      this.recordUndoCheckpoint();
+      await this._saveLocalSnapshot('Backup sebelum pulihkan perangkat');
       const count = this._applyWorkspacePayload(rawWorkspace);
+      this.commitUndoSnapshot();
       await this.saveUserWorkspaceToIdb();
       return count;
     }
 
-    async fetchSubmissions({ onlyUserId = null } = {}) {
-      const [rawSubs, rawDel] = await Promise.all([
+    async fetchSubmissions({ onlyUserId = null, onlyUsername = null } = {}) {
+      const [rawSubs, rawDel, shSubs] = await Promise.all([
         this._fbGet('submissions').catch(() => null),
         this._fbGet('deleted_submissions').catch(() => null),
+        this._appsGet({ action: 'getSubmissions' }).catch(() => null),
       ]);
-      const delSet = new Set(rawDel && typeof rawDel === 'object' ? Object.keys(rawDel) : []);
-      const list = [];
-      if (rawSubs && typeof rawSubs === 'object') {
-        for (const [k, v] of Object.entries(rawSubs)) {
-          if (!v || typeof v !== 'object') continue;
-          const id = String(v.id || k);
-          if (delSet.has(id)) continue;
-          if (onlyUserId && v.userId !== onlyUserId) continue;
-          list.push({ ...v, id });
+      const delMap = (rawDel && typeof rawDel === 'object') ? rawDel : {};
+      const byId = new Map();
+
+      const consider = (v, fallbackId) => {
+        if (!v || typeof v !== 'object') return;
+        const id = String(v.id || fallbackId || '');
+        if (!id) return;
+        const delRec = delMap[id];
+        if (delRec) {
+          const delAt = typeof delRec === 'object' ? String(delRec.deletedAt || '') : String(delRec || '');
+          const updAt = String(v.updatedAt || '');
+          // Hormati timestamp: laporan yang dikirim ulang lebih baru dari deletedAt tetap tampil!
+          if (!updAt || !delAt || updAt <= delAt) return;
         }
+        if (onlyUserId || onlyUsername) {
+          const matchId = onlyUserId && String(v.userId || '') === String(onlyUserId);
+          const matchUn = onlyUsername && String(v.username || '').toLowerCase() === String(onlyUsername).toLowerCase();
+          if (!matchId && !matchUn) return;
+        }
+        const prev = byId.get(id);
+        if (!prev || String(v.updatedAt || '') >= String(prev.updatedAt || '')) {
+          byId.set(id, { ...v, id });
+        }
+      };
+
+      if (shSubs && Array.isArray(shSubs.submissions)) {
+        for (const s of shSubs.submissions) consider(s, s && s.id);
       }
+      if (rawSubs && typeof rawSubs === 'object') {
+        for (const [k, v] of Object.entries(rawSubs)) consider(v, k);
+      }
+
+      const list = Array.from(byId.values());
       list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
       return list;
     }
 
     async deleteSubmissionCloud(subId) {
-      await this._fbDelete(`submissions/${subId}`);
-      await this._fbPut(`deleted_submissions/${subId}`, { deletedAt: toLocalIsoString() });
+      await this._fbDelete(`submissions/${sanitizeKeyPart(subId)}`);
+      await this._fbPut(`deleted_submissions/${sanitizeKeyPart(subId)}`, { deletedAt: toLocalIsoString() });
+      await this._appsPost({ action: 'deleteSubmission', submissionId: subId, id: subId }).catch(() => {});
     }
 
-    async restoreSubmissionToLocal(sub) {
+    async updateSubmissionMetadataCloud(sub, { title, weekNumber, summary, dayLabels }) {
+      if (!sub || !sub.id) throw new Error('Kiriman tidak valid.');
+      const updated = {
+        ...clone(sub),
+        title: title !== undefined ? String(title).trim() : sub.title,
+        weekNumber: weekNumber !== undefined ? Math.max(1, Math.min(52, Math.trunc(Number(weekNumber) || 1))) : sub.weekNumber,
+        summary: summary !== undefined ? String(summary).trim() : sub.summary,
+        dayLabels: Array.isArray(dayLabels) ? dayLabels : (sub.dayLabels || []),
+        updatedAt: toLocalIsoString(),
+      };
+      if (updated.payloadJson && typeof updated.payloadJson === 'object' && weekNumber !== undefined) {
+        updated.payloadJson.minggu = updated.weekNumber;
+      }
+      await this._fbPut(`submissions/${sanitizeKeyPart(updated.id)}`, updated);
+      await this._appsPost({
+        action: 'pushSubmission',
+        clientUuid: `pwa_edit_${updated.id}_${Date.now()}`,
+        submission: this._sanitizeSubmissionForSheets(updated),
+      }).catch(() => {});
+      return updated;
+    }
+
+    async restoreSubmissionToLocal(sub, { downloadDriveHd = true, onProgress = null, skipIdbSave = false } = {}) {
       if (!sub || !sub.payloadJson) return 0;
-      this.recordUndoCheckpoint();
+      if (!skipIdbSave) await this._saveLocalSnapshot('Backup sebelum pulihkan laporan');
       const p = sub.payloadJson;
       let scope = 'revit';
       if (sub.programType === 'dok_harian') {
@@ -1586,7 +2704,12 @@
       } else if (sub.programType === 'rehabilitasi') {
         scope = 'rehab';
         if (p.mulai) this.switchRehabWeek(sub.weekNumber || p.minggu || 1, p.mulai);
-        this.workspace.rehabilitasi = { ...defaultRehabProject(), ...clone(p), mulai: toLocalIsoString(mondayOf(p.mulai || new Date())) };
+        this.workspace.rehabilitasi = {
+          ...defaultRehabProject(),
+          ...clone(p),
+          mulai: toLocalIsoString(mondayOf(p.mulai || new Date())),
+          days: Array.from({ length: 7 }, (_, i) => ({ ...defaultRehabDay(), ...(p.days && p.days[i] ? clone(p.days[i]) : {}) })),
+        };
       } else if (sub.programType === 'custom') {
         const cpId = p.id || sub.id;
         scope = `custom/${cpId}`;
@@ -1609,7 +2732,7 @@
       let count = 0;
       const thumbs = (p.photoThumbnails && typeof p.photoThumbnails === 'object') ? p.photoThumbnails : {};
       for (const [k, b64] of Object.entries(thumbs)) {
-        if (!b64 || typeof b64 !== 'string') continue;
+        if (!b64 || typeof b64 !== 'string' || isSidecarPhotoKey(k)) continue;
         const slotId = k.replace(/\.(jpe?g|png)$/i, '');
         const fileName = `${slotId}.jpg`;
         const mKey = photoManifestKey(scope, fileName);
@@ -1624,23 +2747,54 @@
         count++;
       }
       const dMap = (sub.photoDriveMap && typeof sub.photoDriveMap === 'object') ? sub.photoDriveMap : {};
-      for (const [k, driveId] of Object.entries(dMap)) {
-        if (!driveId) continue;
+      const driveEntries = Object.entries(dMap).filter(([k, fid]) => fid && !isSidecarPhotoKey(k));
+      for (let i = 0; i < driveEntries.length; i++) {
+        const [k, driveId] = driveEntries[i];
         const slotId = k.replace(/\.(jpe?g|png)$/i, '');
         const fileName = `${slotId}.jpg`;
         const mKey = photoManifestKey(scope, fileName);
+        const cur = this.workspace.photos[mKey] || {};
         this.workspace.photos[mKey] = {
-          ...(this.workspace.photos[mKey] || {}),
+          ...cur,
           scope,
           fileName,
           slotId,
           driveId: String(driveId),
           deleted: false,
         };
+        if (downloadDriveHd && !cur.hdDataUrl) {
+          if (onProgress) onProgress(`Mengunduh foto HD ${i + 1}/${driveEntries.length} dari Drive...`);
+          try {
+            const hd = await this.downloadPhotoFromDrive(String(driveId));
+            if (hd) {
+              this.workspace.photos[mKey].hdDataUrl = hd;
+              count++;
+            }
+          } catch (_) {}
+        }
       }
 
-      await this.saveUserWorkspaceToIdb();
+      this.commitUndoSnapshot();
+      if (!skipIdbSave) await this.saveUserWorkspaceToIdb();
       return count;
+    }
+
+    _sanitizeSubmissionForSheets(sub) {
+      // Pastikan payload aman di bawah batas 50.000 karakter sel Google Sheets (target < 28.000)
+      const copy = clone(sub);
+      if (copy.payloadJson && typeof copy.payloadJson === 'object') {
+        delete copy.payloadJson.photoThumbnails;
+      }
+      let jsonStr = JSON.stringify(copy.payloadJson || {});
+      if (jsonStr.length > 26000 && copy.payloadJson) {
+        copy.payloadJson = {
+          school: copy.payloadJson.school || copy.payloadJson.namaPekerjaan || copy.payloadJson.pekerjaan || copy.title,
+          minggu: copy.payloadJson.minggu || copy.weekNumber || 1,
+          mulai: copy.payloadJson.mulai || copy.payloadJson.tanggal || '',
+          _truncatedForSheets: true,
+        };
+      }
+      return copy;
     }
 
     async uploadPhotoToDrive({ scope, slotId, hdBase64, folderOverride, fileNameOverride }) {
@@ -1666,13 +2820,14 @@
 
     async pushWorkspaceToCloud({ uploadPendingDrive = true, onStatus = null } = {}) {
       const u = this.currentUser;
-      if (!u) throw new Error('Belum login.');
+      if (!u || this.activeEditingSubmission) return false;
       if (!(await this.checkActiveSessionNow())) {
         throw new Error('Sesi sudah pindah ke perangkat lain.');
       }
 
       await this.saveUserWorkspaceToIdb();
 
+      let uploadFailures = 0;
       if (uploadPendingDrive) {
         const pending = Object.entries(this.workspace.photos)
           .filter(([, p]) => !p.deleted && !p.driveId && p.hdDataUrl);
@@ -1688,7 +2843,9 @@
               p.updatedAt = toLocalIsoString();
               this.workspace.photos[mKey] = p;
             }
-          } catch (_) {}
+          } catch (_) {
+            uploadFailures++;
+          }
         }
       }
 
@@ -1733,6 +2890,7 @@
         dailyDoc: this.workspace.dailyDoc,
         progress050100: this.workspace.progress050100,
         customPrograms: (this.workspace.extras && this.workspace.extras.customPrograms) || [],
+        customRoomTemplates: (this.workspace.extras && this.workspace.extras.customRoomTemplates) || [],
         archivedWeeksRevit: (this.workspace.extras && this.workspace.extras.archivedWeeksRevit) || {},
         archivedWeeksRehab: (this.workspace.extras && this.workspace.extras.archivedWeeksRehab) || {},
         archivedDatesDailyDoc: (this.workspace.extras && this.workspace.extras.archivedDatesDailyDoc) || {},
@@ -1745,13 +2903,20 @@
       this._fbPut(`workspace_devices/${sanitizeKeyPart(u.id)}/${sanitizeKeyPart(this.deviceId)}`, wsPayload).catch(() => {});
       this.workspace.lastSyncedAt = nowIso;
       await this.saveUserWorkspaceToIdb();
-      return true;
+      return { ok: true, uploadFailures };
     }
 
-    async pushSubmissionToAdmin({ programType, customProgramId = null, singleDayIndex = null, isRehabProgress = false, onStatus = null }) {
+    async pushSubmissionToAdmin({ programType, customProgramId = null, singleDayIndex = null, isRehabProgress = false, onStatus = null, fromQueue = false } = {}) {
       const u = this.currentUser;
       if (!u) throw new Error('Belum login.');
-      if (!(await this.checkActiveSessionNow())) throw new Error('Sesi sudah pindah ke perangkat lain.');
+      if (!this.activeEditingSubmission && !(await this.checkActiveSessionNow())) {
+        throw new Error('Sesi sudah pindah ke perangkat lain.');
+      }
+
+      const reviewSub = this.activeEditingSubmission;
+      const effUser = reviewSub
+        ? { id: reviewSub.userId, username: reviewSub.username, displayName: reviewSub.displayName || reviewSub.username }
+        : u;
 
       let submissionId = '';
       let programName = '';
@@ -1761,6 +2926,8 @@
       let reportDate = new Date();
       let payloadJson = {};
       let customName = '';
+      let revForSig = null;
+      let rehabPctSummary = '';
 
       if (programType === 'dok_harian') {
         const dd = this.workspace.dailyDoc;
@@ -1768,7 +2935,7 @@
         title = dd.pekerjaan || 'Dokumentasi Harian';
         scope = 'daily_doc';
         reportDate = parseLocalDate(dd.tanggal);
-        submissionId = `${u.id}_dok_harian_${dateKeyLocal(reportDate)}`;
+        submissionId = `${effUser.id}_dok_harian_${dateKeyLocal(reportDate)}`;
         payloadJson = clone(dd);
       } else if (programType === '0_50_100') {
         const p0 = this.workspace.progress050100;
@@ -1776,7 +2943,7 @@
         title = p0.pekerjaan || 'Dokumentasi 0% 50% 100%';
         scope = 'p050100';
         reportDate = parseLocalDate(p0.tanggal);
-        submissionId = `${u.id}_0_50_100_${dateKeyLocal(reportDate)}`;
+        submissionId = `${effUser.id}_0_50_100_${dateKeyLocal(reportDate)}`;
         payloadJson = clone(p0);
       } else if (programType === 'rehabilitasi') {
         const rh = this.workspace.rehabilitasi;
@@ -1787,123 +2954,265 @@
         const dIdx = singleDayIndex != null ? singleDayIndex : 0;
         reportDate = addDays(mondayOf(rh.mulai), dIdx);
         submissionId = isRehabProgress
-          ? `${u.id}_rehab_progres_0_50_100_M${weekNumber}`
-          : `${u.id}_rehab_M${weekNumber}${singleDayIndex != null ? `_H${singleDayIndex + 1}` : '_all'}`;
+          ? `${effUser.id}_rehab_progres_0_50_100_M${weekNumber}`
+          : `${effUser.id}_rehab_M${weekNumber}${singleDayIndex != null ? `_H${singleDayIndex + 1}` : '_all'}`;
         payloadJson = clone(rh);
+        const m = calcRehabMetrics(rh);
+        rehabPctSummary = `Realisasi ${m.totalSdMingguIni.toFixed(1)}%`;
       } else if (programType === 'custom' && customProgramId) {
         const cp = (this.workspace.extras.customPrograms || []).find((x) => x.id === customProgramId);
         if (!cp) throw new Error('Program custom tidak ditemukan.');
         customName = cp.name;
         programName = cp.name;
-        title = cp.institution || cp.name;
-        weekNumber = Number((cp.customData && cp.customData.weekNumber) || 1);
         scope = `custom/${cp.id}`;
-        reportDate = parseLocalDate(new Date());
-        submissionId = `${u.id}_custom_${cp.id}_M${weekNumber}_all`;
+        if (cp.templateType === 'revitalisasi' && cp.revitalisasiData) {
+          const rv = cp.revitalisasiData;
+          revForSig = rv;
+          weekNumber = Number(rv.minggu || 1);
+          title = rv.school || cp.name;
+          const dIdx = singleDayIndex != null ? singleDayIndex : 0;
+          reportDate = addDays(mondayOf(rv.mulai), dIdx);
+          submissionId = `${effUser.id}_custom_${cp.id}_M${weekNumber}${singleDayIndex != null ? `_H${singleDayIndex + 1}` : '_all'}`;
+        } else if (cp.templateType === 'rehabilitasi' && cp.rehabilitasiData) {
+          const rh = cp.rehabilitasiData;
+          weekNumber = Number(rh.minggu || 1);
+          title = rh.namaPekerjaan || cp.name;
+          const dIdx = singleDayIndex != null ? singleDayIndex : 0;
+          reportDate = addDays(mondayOf(rh.mulai), dIdx);
+          submissionId = isRehabProgress
+            ? `${effUser.id}_custom_${cp.id}_progres_0_50_100_M${weekNumber}`
+            : `${effUser.id}_custom_${cp.id}_M${weekNumber}${singleDayIndex != null ? `_H${singleDayIndex + 1}` : '_all'}`;
+        } else {
+          title = cp.institution || cp.name;
+          weekNumber = Number((cp.customData && cp.customData.weekNumber) || 1);
+          reportDate = parseLocalDate(new Date());
+          submissionId = `${effUser.id}_custom_${cp.id}_M${weekNumber}_all`;
+        }
         payloadJson = clone(cp);
       } else {
         const rv = this.workspace.revitalisasi;
+        revForSig = rv;
         weekNumber = Number(rv.minggu || 1);
         programName = 'Revitalisasi';
         title = rv.school || 'Revitalisasi';
         scope = 'revit';
         const dIdx = singleDayIndex != null ? singleDayIndex : 0;
         reportDate = addDays(mondayOf(rv.mulai), dIdx);
-        submissionId = `${u.id}_revit_M${weekNumber}${singleDayIndex != null ? `_H${singleDayIndex + 1}` : '_all'}`;
+        submissionId = `${effUser.id}_revit_M${weekNumber}${singleDayIndex != null ? `_H${singleDayIndex + 1}` : '_all'}`;
         payloadJson = clone(rv);
       }
 
+      if (reviewSub && reviewSub.id) submissionId = reviewSub.id;
+
       const today = parseLocalDate(new Date());
-      if (reportDate < today && !title.startsWith('[Laporan Susulan]')) {
+      const isSusulan = singleDayIndex != null && reportDate < today;
+      if (isSusulan && !title.startsWith('[Laporan Susulan]')) {
         title = `[Laporan Susulan] ${title}`;
       }
 
       const photoDriveMap = {};
       const dayFolderUrls = {};
+      const reportFileUrls = {};
       const photoThumbnails = {};
+
+      // Filter foto ketat per modul & mode (fix bug foto harian ikut ke progres 0/50/100% dan TTD ikut saat mode != custom!)
       const matchingPhotos = Object.entries(this.workspace.photos).filter(([, p]) => {
-        if (p.deleted || p.scope !== scope) return false;
-        // Sertakan selalu TTD Ketua & Pengawas saat kirim Revitalisasi!
-        if (scope === 'revit' && (p.slotId === 'ttd_ketua' || p.slotId === 'ttd_pengawas')) return true;
-        if (singleDayIndex == null) return true;
-        if (programType === 'revitalisasi') return p.slotId.toUpperCase().startsWith(`H${singleDayIndex + 1}_`);
-        if (programType === 'rehabilitasi' && !isRehabProgress) return p.slotId.toLowerCase().startsWith(`rehab_h${singleDayIndex + 1}_`);
+        if (!p || p.deleted || p.scope !== scope) return false;
+        const sid = String(p.slotId || '');
+        const low = sid.toLowerCase();
+        if (sid === 'ttd_ketua') return Boolean(revForSig && revForSig.sigKetuaMode === 'custom');
+        if (sid === 'ttd_pengawas') return Boolean(revForSig && revForSig.sigPengawasMode === 'custom');
+        if (programType === 'rehabilitasi' || (programType === 'custom' && payloadJson.templateType === 'rehabilitasi')) {
+          if (isRehabProgress) return low.includes('pct_');
+          if (singleDayIndex != null) return low.startsWith(`rehab_h${singleDayIndex + 1}_`);
+          return low.startsWith('rehab_h');
+        }
+        if (programType === 'revitalisasi' || (programType === 'custom' && payloadJson.templateType === 'revitalisasi')) {
+          if (singleDayIndex != null) return sid.toUpperCase().startsWith(`H${singleDayIndex + 1}_`);
+          return true;
+        }
         return true;
       });
 
-      const safePrefix = title.replace(/[^\w-]+/g, '_').toUpperCase();
-      for (let i = 0; i < matchingPhotos.length; i++) {
-        const [mKey, p] = matchingPhotos[i];
-        const b64 = p.hdDataUrl ? String(p.hdDataUrl).split(',')[1] || '' : '';
-        if (b64) {
-          if (onStatus) onStatus(`Mengunggah foto (${i + 1}/${matchingPhotos.length}) ke Google Drive...`);
-          let pDate = reportDate;
-          const m = /^(?:rehab_)?h([1-7])_/i.exec(p.slotId);
-          if (m && (programType === 'revitalisasi' || programType === 'rehabilitasi')) {
-            const baseStart = programType === 'rehabilitasi'
-              ? mondayOf(this.workspace.rehabilitasi.mulai)
-              : mondayOf(this.workspace.revitalisasi.mulai);
-            pDate = addDays(baseStart, Number(m[1]) - 1);
+      let failedPhotos = 0;
+      const safePrefix = title.replace(/[^\w-]+/g, '_').toUpperCase().slice(0, 40);
+      const docFolder = isRehabProgress
+        ? `Rehabilitasi/Progres_0_50_100/${effUser.username}/Dokumen`
+        : formatDriveHierarchy({ programType, customProgramName: customName, dt: reportDate, username: effUser.username, subFolder: 'Dokumen' });
+
+      try {
+        for (let i = 0; i < matchingPhotos.length; i++) {
+          const [mKey, p] = matchingPhotos[i];
+          const b64 = p.hdDataUrl ? String(p.hdDataUrl).split(',')[1] || '' : '';
+          if (b64) {
+            if (onStatus) onStatus(`Mengunggah foto (${i + 1}/${matchingPhotos.length}) ke Google Drive...`);
+            let pDate = reportDate;
+            const m = /^(?:rehab_)?h([1-7])_/i.exec(p.slotId);
+            if (m && (programType === 'revitalisasi' || programType === 'rehabilitasi')) {
+              const baseStart = programType === 'rehabilitasi'
+                ? mondayOf(this.workspace.rehabilitasi.mulai)
+                : mondayOf(this.workspace.revitalisasi.mulai);
+              pDate = addDays(baseStart, Number(m[1]) - 1);
+            }
+            const dayFolder = isRehabProgress
+              ? `Rehabilitasi/Progres_0_50_100/${effUser.username}/Foto`
+              : formatDriveHierarchy({ programType, customProgramName: customName, dt: pDate, username: effUser.username, subFolder: 'Foto' });
+            try {
+              const up = await this.uploadPhotoToDrive({
+                scope,
+                slotId: p.slotId,
+                hdBase64: b64,
+                folderOverride: dayFolder,
+                fileNameOverride: `${safePrefix}_${p.fileName}`,
+              });
+              if (up && up.fileId) {
+                photoDriveMap[p.fileName] = up.fileId;
+                if (up.folderUrl) dayFolderUrls[dayFolder] = up.folderUrl;
+                p.driveId = up.fileId;
+                this.workspace.photos[mKey] = p;
+              }
+            } catch (_) {
+              failedPhotos++;
+            }
+          } else if (p.driveId) {
+            photoDriveMap[p.fileName] = p.driveId;
           }
-          const dayFolder = isRehabProgress
-            ? `Rehabilitasi/Progres_0_50_100/${u.username}/Foto`
-            : formatDriveHierarchy({ programType, customProgramName: customName, dt: pDate, username: u.username, subFolder: 'Foto' });
+          if (p.thumbBase64) photoThumbnails[p.slotId] = p.thumbBase64;
+        }
+
+        // Bangun & unggah otomatis Excel (.xlsx) + PDF (.pdf) ke Drive (persis Android reportFileUrls!)
+        if (global.SiteExport && typeof global.SiteExport.buildSubmissionDocumentBlobs === 'function') {
           try {
-            const up = await this.uploadPhotoToDrive({
-              scope,
-              slotId: p.slotId,
-              hdBase64: b64,
-              folderOverride: dayFolder,
-              fileNameOverride: `${safePrefix}_${p.fileName}`,
+            if (onStatus) onStatus('Menyusun & mengunggah dokumen Excel (.xlsx) & PDF ke Drive...');
+            const docs = await global.SiteExport.buildSubmissionDocumentBlobs(this, {
+              programType,
+              customProgramId,
+              singleDayIndex,
+              isRehabProgress,
             });
-            if (up && up.fileId) {
-              photoDriveMap[p.fileName] = up.fileId;
-              if (up.folderUrl) dayFolderUrls[dayFolder] = up.folderUrl;
-              p.driveId = up.fileId;
-              this.workspace.photos[mKey] = p;
+            for (const docItem of (docs || [])) {
+              if (!docItem || !docItem.blob) continue;
+              const bytes = new Uint8Array(await docItem.blob.arrayBuffer());
+              const b64 = global.SiteZip.uint8ArrayToBase64(bytes);
+              try {
+                const upDoc = await this.uploadDocumentToDrive({
+                  fileName: docItem.filename,
+                  base64: b64,
+                  mimeType: docItem.mimeType,
+                  dayFolder: docFolder,
+                  clientUuid: `doc_${submissionId}_${docItem.filename}_${bytes.length}`,
+                });
+                if (upDoc && upDoc.fileUrl) {
+                  reportFileUrls[docItem.filename] = upDoc.fileUrl;
+                  if (upDoc.folderUrl) dayFolderUrls[docFolder] = upDoc.folderUrl;
+                }
+              } catch (_) {}
             }
           } catch (_) {}
-        } else if (p.driveId) {
-          photoDriveMap[p.fileName] = p.driveId;
         }
-        if (p.thumbBase64) photoThumbnails[p.slotId] = p.thumbBase64;
+
+        payloadJson.photoThumbnails = photoThumbnails;
+        payloadJson.updatedByDeviceId = this.deviceId;
+        payloadJson.updatedByDeviceName = this.deviceName;
+
+        const isWeekly = (programType === 'revitalisasi' || programType === 'rehabilitasi') && singleDayIndex == null && !isRehabProgress;
+        const dayLabels = isWeekly ? [`Minggu_${weekNumber}`] : [formatDriveDayFolderName(reportDate)];
+        const syncedPhotoCount = Object.keys(photoDriveMap).length || Object.keys(photoThumbnails).length;
+        const docCount = Object.keys(reportFileUrls).length;
+        const summaryParts = [];
+        if (isSusulan) summaryParts.push('⚠️ SUSULAN/TERLAMBAT');
+        if (rehabPctSummary) summaryParts.push(rehabPctSummary);
+        summaryParts.push(`${syncedPhotoCount} foto`);
+        if (docCount > 0) summaryParts.push(`${docCount} dok (XLSX/PDF)`);
+        if (failedPhotos > 0) summaryParts.push(`${failedPhotos} foto tertunda`);
+
+        const sub = {
+          id: submissionId,
+          userId: effUser.id,
+          username: effUser.username,
+          displayName: effUser.displayName,
+          programType,
+          programName,
+          title,
+          weekNumber,
+          updatedAt: toLocalIsoString(new Date()),
+          payloadJson,
+          photoDriveMap,
+          dayFolderUrls,
+          reportFileUrls,
+          dayLabels,
+          summary: summaryParts.join(' • '),
+          deviceId: this.deviceId,
+          deviceName: this.deviceName,
+        };
+
+        if (onStatus) onStatus('Mengirim laporan ke Firebase & Spreadsheet Admin...');
+        if (!reviewSub) await this.pushWorkspaceToCloud({ uploadPendingDrive: false, onStatus }).catch(() => {});
+        await this._fbPut(`submissions/${sanitizeKeyPart(submissionId)}`, sub);
+        await this._fbDelete(`deleted_submissions/${sanitizeKeyPart(submissionId)}`).catch(() => {});
+        await this._appsPost({
+          action: 'pushSubmission',
+          clientUuid: `pwa_sub_${submissionId}_${Date.now()}`,
+          submission: this._sanitizeSubmissionForSheets(sub),
+        }).catch(() => {});
+
+        this.notifyLocal('Laporan Berhasil Dikirim', `${programName} (${title}) — ${syncedPhotoCount} foto & ${docCount} dokumen tersinkron.`);
+        return {
+          ...sub,
+          _meta: {
+            syncedPhotoCount,
+            docCount,
+            failedPhotos,
+            targetFolder: docFolder.replace(/\/Dokumen$/, ''),
+          },
+        };
+      } catch (err) {
+        if (!fromQueue && !reviewSub) {
+          this.pendingSyncQueue = this.pendingSyncQueue || [];
+          const qKey = `${programType}|${customProgramId || ''}|${singleDayIndex == null ? 'all' : singleDayIndex}|${isRehabProgress ? '1' : '0'}`;
+          if (!this.pendingSyncQueue.some((q) => q.qKey === qKey)) {
+            this.pendingSyncQueue.push({
+              qKey,
+              programType,
+              customProgramId,
+              singleDayIndex,
+              isRehabProgress,
+              title: title || programName,
+              queuedAt: toLocalIsoString(),
+              lastError: String(err && err.message ? err.message : err),
+            });
+            await this._savePendingQueue();
+          }
+        }
+        throw err;
       }
+    }
 
-      payloadJson.photoThumbnails = photoThumbnails;
-      payloadJson.updatedByDeviceId = this.deviceId;
-      payloadJson.updatedByDeviceName = this.deviceName;
-
-      const sub = {
-        id: submissionId,
-        userId: u.id,
-        username: u.username,
-        displayName: u.displayName,
-        programType,
-        programName,
-        title,
-        weekNumber,
-        updatedAt: toLocalIsoString(new Date()),
-        payloadJson,
-        photoDriveMap,
-        dayFolderUrls,
-        reportFileUrls: {},
-        dayLabels: [formatDriveDayFolderName(reportDate)],
-        summary: `Kirim dari iPhone PWA (${Object.keys(photoDriveMap).length || Object.keys(photoThumbnails).length} foto)`,
-        deviceId: this.deviceId,
-        deviceName: this.deviceName,
-      };
-
-      if (onStatus) onStatus('Mengirim laporan ke Firebase & Spreadsheet Admin...');
-      await this.pushWorkspaceToCloud({ uploadPendingDrive: false, onStatus });
-      await this._fbPut(`submissions/${submissionId}`, sub);
-      await this._fbDelete(`deleted_submissions/${submissionId}`).catch(() => {});
-      await this._appsPost({
-        action: 'pushSubmission',
-        clientUuid: `pwa_sub_${submissionId}_${Date.now()}`,
-        submission: sub,
-      }).catch(() => {});
-
-      return sub;
+    async flushPendingSyncQueue({ onStatus = null } = {}) {
+      if (!this.currentUser || !Array.isArray(this.pendingSyncQueue) || !this.pendingSyncQueue.length) {
+        return { sent: 0, remaining: 0 };
+      }
+      const remaining = [];
+      let sent = 0;
+      for (const item of this.pendingSyncQueue) {
+        try {
+          if (onStatus) onStatus(`Mengirim ulang antrean: ${item.title}...`);
+          await this.pushSubmissionToAdmin({
+            programType: item.programType,
+            customProgramId: item.customProgramId,
+            singleDayIndex: item.singleDayIndex,
+            isRehabProgress: item.isRehabProgress,
+            onStatus,
+            fromQueue: true,
+          });
+          sent++;
+        } catch (e) {
+          remaining.push({ ...item, lastError: String(e && e.message ? e.message : e) });
+        }
+      }
+      this.pendingSyncQueue = remaining;
+      await this._savePendingQueue();
+      return { sent, remaining: remaining.length };
     }
   }
 
@@ -1911,18 +3220,35 @@
     SiteApiClient,
     HARI_NAMA,
     CUACA_NAMA,
+    BULAN_NAMA,
     REVIT_ROOM_PRESETS,
     REHAB_PHOTO_PRESETS,
     clone,
     dateKeyLocal,
     parseLocalDate,
+    canonicalWeekKey,
     mondayOf,
     addDays,
     toLocalIsoString,
     formatDisplayDateId,
+    formatShortDateId,
+    formatWeekRangeId,
+    formatDriveDayFolderName,
+    formatDriveHierarchy,
+    normalizeAppsScriptUrl,
+    parseCloudBundleText,
+    isSidecarPhotoKey,
+    isAllowedProgram,
+    syncLegacyWeather,
+    recalcRehabSubSection,
+    calcRehabMetrics,
+    syncRehabStageLabelsToLegacy,
+    rehabStageSlotId,
     photoManifestKey,
     defaultDayReport,
+    normalizeRevitDay,
     defaultRehabDay,
+    defaultRehabProgressStages,
     defaultRevitalisasiProject,
     defaultRehabProject,
     defaultDailyDocProject,

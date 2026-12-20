@@ -1,4 +1,4 @@
-/* Kamera Langsung 16:9 / 9:16 + Rotasi Layar Manual (0°/90°/180°/270°) + Pratinjau GPS Map Camera Live */
+/* Kamera Live (Rasio Slot/16:9/9:16, Bingkai 4:3 + Grid 3x3, Torch, GPS Lock Gate, Anti-Leak) & Crop Manual Interaktif (Pan/Zoom/Fit) */
 (function (global) {
   'use strict';
 
@@ -19,14 +19,17 @@
       lat: gps ? gps.lat : null,
       lng: gps ? gps.lng : null,
       accuracy: gps ? gps.accuracy : null,
-      address: addr || (gps ? '' : ''),
+      address: addr || '',
       time: time || new Date(),
       note: 'Captured by GPS Map Camera',
     };
   }
 
   /**
-   * Buka jendela pratinjau/edit rotasi & frame (16:9 / 9:16) untuk foto dari Galeri atau Kamera Bawaan HP.
+   * Jendela Crop & Pratinjau Interaktif (selaras lib/crop_screen.dart):
+   * - Mendukung Pan (geser jari/mouse), Zoom 1x..5x, Reset posisi, Grid 3x3
+   * - Mode "Pangkas (Isi Penuh)" vs "Muat Penuh (Fit Asli)" (letterbox #181A1F)
+   * - Putar -90° / +90° & Hormati rasio slot (1.92, 16:9, 4:3, 3:2, 1:1, 9:16)
    */
   function openPhotoReviewModal({
     modalRoot,
@@ -35,49 +38,115 @@
     projectTitle,
     withGps = true,
     initialAspect = 16 / 9,
+    allowAspectToggle = true,
     initialRotation = 0,
     gps = null,
     address = '',
     mapTile = null,
     captureTime = new Date(),
+    confirmLabel = 'Pakai Foto Ini',
     onConfirm,
     onRetake = null,
     onCancel = null,
   }) {
+    const slotAsp = Number(initialAspect) > 0.2 ? Number(initialAspect) : (16 / 9);
     let rotationDeg = ((initialRotation % 360) + 360) % 360;
-    let isVertical = initialAspect < 1;
+    let aspectMode = slotAsp < 1 ? 'vertical' : 'slot'; // 'slot' | '16:9' | 'vertical'
+    let isFit = false;
+    let zoom = 1.0;
+    let panX = 0; // normalized offset [-0.5 .. 0.5]
+    let panY = 0;
+    let showGrid = !withGps;
     let curGps = gps;
     let curAddr = address;
     let curTile = mapTile;
     let busy = false;
     let destroyed = false;
 
-    const getAspect = () => (isVertical ? (9 / 16) : (16 / 9));
+    const getAspect = () => {
+      if (!allowAspectToggle) return slotAsp;
+      if (aspectMode === 'vertical') return 9 / 16;
+      if (aspectMode === '16:9') return 16 / 9;
+      return slotAsp;
+    };
+
+    const getAspectLabel = () => {
+      if (!allowAspectToggle) return `${slotAsp.toFixed(2)}:1`;
+      if (aspectMode === 'vertical') return '9:16 Vertikal';
+      if (aspectMode === '16:9') return '16:9';
+      return Math.abs(slotAsp - 16 / 9) < 0.05 ? '16:9 Horizontal' : `Rasio Slot (${slotAsp.toFixed(2)}:1)`;
+    };
+
+    function computeCropRect() {
+      if (isFit) return { left: 0, top: 0, width: 1, height: 1, isFit: true };
+      const rawW = sourceCanvasOrImg.videoWidth || sourceCanvasOrImg.naturalWidth || sourceCanvasOrImg.width || 1;
+      const rawH = sourceCanvasOrImg.videoHeight || sourceCanvasOrImg.naturalHeight || sourceCanvasOrImg.height || 1;
+      const swap = rotationDeg === 90 || rotationDeg === 270;
+      const effW = swap ? rawH : rawW;
+      const effH = swap ? rawW : rawH;
+      const srcRatio = effW / effH;
+      const targetRatio = getAspect();
+
+      let baseW = 1;
+      let baseH = 1;
+      if (srcRatio > targetRatio) {
+        baseW = targetRatio / srcRatio;
+      } else if (srcRatio < targetRatio) {
+        baseH = srcRatio / targetRatio;
+      }
+      const cw = Math.max(0.05, Math.min(1, baseW / zoom));
+      const ch = Math.max(0.05, Math.min(1, baseH / zoom));
+      const maxDx = (1 - cw) / 2;
+      const maxDy = (1 - ch) / 2;
+      const clampedPanX = Math.max(-maxDx, Math.min(maxDx, panX));
+      const clampedPanY = Math.max(-maxDy, Math.min(maxDy, panY));
+      panX = clampedPanX;
+      panY = clampedPanY;
+      return {
+        left: 0.5 - cw / 2 + clampedPanX,
+        top: 0.5 - ch / 2 + clampedPanY,
+        width: cw,
+        height: ch,
+        isFit: false,
+      };
+    }
 
     modalRoot.innerHTML = `
       <div class="cam-overlay">
         <div class="cam-topbar">
           <button id="rev-close" class="cam-pill-btn">✕ Batal</button>
           <div class="cam-title-wrap">
-            <div class="cam-title">${esc(slotLabel || 'Pratinjau Foto')}</div>
-            <div class="cam-sub" id="rev-sub">${isVertical ? '9:16 Vertikal' : '16:9 Horizontal'} • Rotasi ${rotationDeg}°</div>
+            <div class="cam-title">${esc(slotLabel || 'Pratinjau & Pangkas Foto')}</div>
+            <div class="cam-sub" id="rev-sub">${getAspectLabel()} • Rotasi ${rotationDeg}°</div>
           </div>
-          <span class="cam-gps-chip" id="rev-gps-chip">${withGps ? (curGps ? '📍 GPS OK' : '📍 Mencari GPS...') : 'Tanpa GPS'}</span>
+          <span class="cam-gps-chip" id="rev-gps-chip">${withGps ? (curGps ? `GPS ±${Math.round(curGps.accuracy || 0)}m` : 'Mencari GPS...') : 'Tanpa GPS'}</span>
         </div>
 
         <div class="cam-stage-wrap">
-          <canvas id="rev-canvas" class="cam-stage-canvas"></canvas>
+          <div class="cam-frame-box" style="touch-action:none">
+            <canvas id="rev-canvas" class="cam-stage-canvas" style="cursor:${isFit ? 'default' : 'grab'}"></canvas>
+          </div>
         </div>
 
         <div class="cam-controls">
           <div class="cam-tool-row">
+            <button id="rev-mode-crop" class="cam-pill-btn cam-pill-accent">Pangkas (Isi Penuh)</button>
+            <button id="rev-mode-fit" class="cam-pill-btn">Muat Penuh (Fit Asli)</button>
+            <button id="rev-grid-btn" class="cam-pill-btn ${showGrid ? 'cam-pill-accent' : ''}">Grid 3×3</button>
+          </div>
+          <div class="cam-tool-row" id="rev-zoom-row" style="align-items:center">
+            <span style="font-size:12px;color:#CBD5E1">Zoom <strong id="rev-zoom-val">1.0×</strong></span>
+            <input id="rev-zoom" type="range" min="1" max="5" step="0.1" value="1" style="flex:1;max-width:210px" />
+            <button id="rev-reset-pos" class="cam-pill-btn" style="font-size:11.5px;padding:5px 10px">Reset</button>
+          </div>
+          <div class="cam-tool-row">
             <button id="rev-rot-l" class="cam-pill-btn">↺ Putar -90°</button>
             <button id="rev-rot-r" class="cam-pill-btn">↻ Putar +90°</button>
-            <button id="rev-frame" class="cam-pill-btn">${isVertical ? '📐 Ubah ke 16:9' : '📱 Ubah ke 9:16'}</button>
+            ${allowAspectToggle ? `<button id="rev-frame" class="cam-pill-btn">Rasio: ${getAspectLabel()}</button>` : ''}
           </div>
           <div class="cam-action-row">
-            ${onRetake ? `<button id="rev-retake" class="btn btn-outline" style="flex:1">↩️ Foto Ulang</button>` : ''}
-            <button id="rev-save" class="btn btn-success" style="flex:2">✅ Pakai Foto Ini</button>
+            ${onRetake ? `<button id="rev-retake" class="btn btn-outline" style="flex:1">Foto Ulang</button>` : ''}
+            <button id="rev-save" class="btn btn-success" style="flex:2">✓ ${esc(confirmLabel)}</button>
           </div>
         </div>
       </div>`;
@@ -87,36 +156,82 @@
     const frameBtn = modalRoot.querySelector('#rev-frame');
     const gpsChip = modalRoot.querySelector('#rev-gps-chip');
     const saveBtn = modalRoot.querySelector('#rev-save');
+    const zoomInp = modalRoot.querySelector('#rev-zoom');
+    const zoomVal = modalRoot.querySelector('#rev-zoom-val');
+    const zoomRow = modalRoot.querySelector('#rev-zoom-row');
+    const modeCropBtn = modalRoot.querySelector('#rev-mode-crop');
+    const modeFitBtn = modalRoot.querySelector('#rev-mode-fit');
+    const gridBtn = modalRoot.querySelector('#rev-grid-btn');
 
     function redrawPreview() {
       if (destroyed) return;
       const asp = getAspect();
-      const pw = asp >= 1 ? 960 : 540;
+      const pw = asp >= 1 ? 960 : Math.round(960 * asp);
       const ph = Math.round(pw / asp);
       canvas.width = pw;
       canvas.height = ph;
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#0B1120';
+      ctx.fillStyle = isFit ? '#181A1F' : '#0B1120';
       ctx.fillRect(0, 0, pw, ph);
-      global.SitePhoto.drawRotatedCroppedSource(ctx, sourceCanvasOrImg, pw, ph, rotationDeg, false);
-      if (withGps) {
+      const cropRect = computeCropRect();
+      global.SitePhoto.drawRotatedCroppedSource(ctx, sourceCanvasOrImg, pw, ph, rotationDeg, false, cropRect);
+      if (withGps && curGps) {
         const wm = buildWatermarkObj(curGps, curAddr, projectTitle, slotLabel, captureTime);
         global.SitePhoto.drawGpsMapStamp(ctx, pw, ph, wm, curTile);
       }
-      subEl.textContent = `${isVertical ? '9:16 Vertikal' : '16:9 Horizontal'} • Rotasi ${rotationDeg}°`;
-      frameBtn.textContent = isVertical ? '📐 Ubah ke 16:9' : '📱 Ubah ke 9:16';
+      if (showGrid && !isFit) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = 1.2;
+        for (let k = 1; k <= 2; k++) {
+          ctx.beginPath(); ctx.moveTo((pw * k) / 3, 0); ctx.lineTo((pw * k) / 3, ph); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(0, (ph * k) / 3); ctx.lineTo(pw, (ph * k) / 3); ctx.stroke();
+        }
+        ctx.restore();
+      }
+      subEl.textContent = `${getAspectLabel()} • ${isFit ? 'Fit Asli' : `Zoom ${zoom.toFixed(1)}×`} • Rotasi ${rotationDeg}°`;
+      if (frameBtn) frameBtn.textContent = `Rasio: ${getAspectLabel()}`;
+      modeCropBtn.classList.toggle('cam-pill-accent', !isFit);
+      modeFitBtn.classList.toggle('cam-pill-accent', isFit);
+      gridBtn.classList.toggle('cam-pill-accent', showGrid);
+      zoomRow.classList.toggle('hidden', isFit);
+      zoomVal.textContent = `${zoom.toFixed(1)}×`;
+      canvas.style.cursor = isFit ? 'default' : 'grab';
     }
 
     redrawPreview();
 
+    // Drag / Pan interaktif di atas kanvas crop
+    let dragging = false;
+    let lastPt = null;
+    canvas.addEventListener('pointerdown', (ev) => {
+      if (isFit) return;
+      dragging = true;
+      lastPt = { x: ev.clientX, y: ev.clientY };
+      try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
+      canvas.style.cursor = 'grabbing';
+    });
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!dragging || isFit || !lastPt) return;
+      const rect = canvas.getBoundingClientRect();
+      const dx = (ev.clientX - lastPt.x) / Math.max(1, rect.width);
+      const dy = (ev.clientY - lastPt.y) / Math.max(1, rect.height);
+      lastPt = { x: ev.clientX, y: ev.clientY };
+      panX -= dx / zoom;
+      panY -= dy / zoom;
+      redrawPreview();
+    });
+    const endDrag = () => { dragging = false; lastPt = null; canvas.style.cursor = isFit ? 'default' : 'grab'; };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+
     if (withGps && (!curGps || !curTile)) {
       (async () => {
-        if (!curGps) {
-          curGps = await global.SitePhoto.getCurrentGpsPosition(8000);
-        }
+        if (!curGps) curGps = await global.SitePhoto.getCurrentGpsPosition(8000);
         if (destroyed) return;
         if (curGps) {
-          gpsChip.textContent = `📍 ${curGps.lat.toFixed(5)}, ${curGps.lng.toFixed(5)}`;
+          const acc = Math.round(curGps.accuracy || 0);
+          gpsChip.textContent = `GPS ${curGps.lat.toFixed(4)}, ${curGps.lng.toFixed(4)} (±${acc}m)`;
           const [a, t] = await Promise.all([
             curAddr ? Promise.resolve(curAddr) : global.SitePhoto.reverseGeocodeAddress(curGps.lat, curGps.lng),
             curTile ? Promise.resolve(curTile) : global.SitePhoto.fetchSatelliteMapTile(curGps.lat, curGps.lng, 2400),
@@ -126,23 +241,25 @@
           if (t) curTile = t;
           redrawPreview();
         } else {
-          gpsChip.textContent = '⚠️ GPS tidak aktif';
+          gpsChip.textContent = 'GPS tidak aktif';
         }
       })();
     }
 
-    modalRoot.querySelector('#rev-rot-l').onclick = () => {
-      rotationDeg = (rotationDeg + 270) % 360;
-      redrawPreview();
-    };
-    modalRoot.querySelector('#rev-rot-r').onclick = () => {
-      rotationDeg = (rotationDeg + 90) % 360;
-      redrawPreview();
-    };
-    frameBtn.onclick = () => {
-      isVertical = !isVertical;
-      redrawPreview();
-    };
+    modeCropBtn.onclick = () => { isFit = false; redrawPreview(); };
+    modeFitBtn.onclick = () => { isFit = true; redrawPreview(); };
+    gridBtn.onclick = () => { showGrid = !showGrid; redrawPreview(); };
+    zoomInp.oninput = (e) => { zoom = Number(e.target.value || 1); redrawPreview(); };
+    modalRoot.querySelector('#rev-reset-pos').onclick = () => { zoom = 1; panX = 0; panY = 0; zoomInp.value = '1'; redrawPreview(); };
+    modalRoot.querySelector('#rev-rot-l').onclick = () => { rotationDeg = (rotationDeg + 270) % 360; panX = 0; panY = 0; redrawPreview(); };
+    modalRoot.querySelector('#rev-rot-r').onclick = () => { rotationDeg = (rotationDeg + 90) % 360; panX = 0; panY = 0; redrawPreview(); };
+    if (frameBtn) {
+      frameBtn.onclick = () => {
+        aspectMode = aspectMode === 'slot' ? '16:9' : (aspectMode === '16:9' ? 'vertical' : 'slot');
+        panX = 0; panY = 0;
+        redrawPreview();
+      };
+    }
     modalRoot.querySelector('#rev-close').onclick = () => {
       destroyed = true;
       modalRoot.innerHTML = '';
@@ -161,31 +278,35 @@
       saveBtn.disabled = true;
       saveBtn.textContent = 'Menyimpan HD...';
       try {
-        const wm = withGps ? buildWatermarkObj(curGps, curAddr, projectTitle, slotLabel, captureTime) : null;
+        const cropRect = computeCropRect();
+        const useGpsStamp = Boolean(withGps && curGps);
+        const wm = useGpsStamp ? buildWatermarkObj(curGps, curAddr, projectTitle, slotLabel, captureTime) : null;
         const out = await global.SitePhoto.encodeProcessedCanvasOrImage(sourceCanvasOrImg, getAspect(), {
-          withGps,
+          withGps: useGpsStamp,
           wm,
           rotationDeg,
+          cropRect,
           mapTileImg: curTile,
-          longSide: 1600,
+          longSide: 1920,
         });
         destroyed = true;
         modalRoot.innerHTML = '';
-        if (onConfirm) onConfirm({ out, gps: curGps, address: curAddr, captureTime });
+        if (onConfirm) onConfirm({ out, cropRect, gps: useGpsStamp ? curGps : null, address: curAddr, captureTime });
       } catch (e) {
         busy = false;
         saveBtn.disabled = false;
-        saveBtn.textContent = '✅ Pakai Foto Ini';
+        saveBtn.textContent = `✓ ${confirmLabel}`;
         alert(`Gagal memproses foto: ${e && e.message ? e.message : e}`);
       }
     };
   }
 
   /**
-   * Buka Kamera Live WebRTC penuh-layar dengan frame 16:9 (bisa switch 9:16),
-   * tombol putar kamera manual (0°/90°/180°/270°) tanpa harus memiringkan iPhone,
-   * pratinjau langsung GPS Map Camera (peta satelit + pin merah + bendera + jam),
-   * dan fallback 1-klik ke Kamera Bawaan iPhone bila izin WebRTC tidak tersedia.
+   * Kamera Live WebRTC (selaras lib/camera_screen.dart):
+   * - Mendukung mode Dengan GPS & Tanpa GPS
+   * - Bingkai 4:3 + Grid 3x3 (toggle) + Flash/Torch (jika didukung) + Pintasan Galeri
+   * - Indikator akurasi GPS (±Xm, hijau <=25m, amber >25m) + Shutter Lock Gate (maks tunggu 5 detik)
+   * - Efek kilatan shutter + rilis stream aman saat pindah tab (visibilitychange)
    */
   function openLiveCamera({
     modalRoot,
@@ -195,14 +316,21 @@
     initialAspect = 16 / 9,
     onCaptured,
     onFallbackFile,
+    onPickGallery = null,
     onCancel = null,
   }) {
+    const slotAsp = Number(initialAspect) > 0.2 ? Number(initialAspect) : (16 / 9);
     let facingMode = 'environment';
-    let rotationDeg = 0; // 0, 90, 180, 270 — putar langsung tanpa memutar HP!
-    let isVertical = initialAspect < 1; // default false => 16:9 landscape
+    let rotationDeg = 0;
+    let isVertical = slotAsp < 1;
+    let use43Guide = false;
+    let torchOn = false;
+    let torchSupported = false;
     let stream = null;
     let rafId = 0;
     let watchId = null;
+    let gpsGateTimer = null;
+    let gpsGateReleased = !withGps;
     let destroyed = false;
     let gps = null;
     let address = '';
@@ -210,7 +338,7 @@
     let lastGeocodeKey = '';
     let cameraReady = false;
 
-    const getAspect = () => (isVertical ? (9 / 16) : (16 / 9));
+    const getAspect = () => (isVertical ? (9 / 16) : slotAsp);
 
     modalRoot.innerHTML = `
       <div class="cam-overlay">
@@ -219,59 +347,103 @@
           <button id="cam-close" class="cam-pill-btn">✕ Tutup</button>
           <div class="cam-title-wrap">
             <div class="cam-title">${esc(slotLabel)}</div>
-            <div class="cam-sub" id="cam-sub">Frame 16:9 • Rotasi 0°</div>
+            <div class="cam-sub" id="cam-sub">Frame • Rotasi 0°</div>
           </div>
-          <span class="cam-gps-chip" id="cam-gps-chip">${withGps ? '📍 GPS...' : 'Tanpa GPS'}</span>
+          <span class="cam-gps-chip" id="cam-gps-chip">${withGps ? 'Mencari GPS...' : 'Tanpa GPS'}</span>
         </div>
 
         <div class="cam-stage-wrap">
           <div id="cam-frame-box" class="cam-frame-box">
             <canvas id="cam-live-canvas" class="cam-stage-canvas"></canvas>
+            <div id="cam-flash-fx" class="cam-flash-fx"></div>
             <div class="cam-frame-guides" aria-hidden="true">
               <span class="g-tl"></span><span class="g-tr"></span>
               <span class="g-bl"></span><span class="g-br"></span>
             </div>
             <div id="cam-status-overlay" class="cam-status-overlay">
-              <span class="spinner"></span>
-              <span id="cam-status-text">Membuka kamera iPhone...</span>
+              <div id="cam-status-loading" style="display:flex;flex-direction:column;align-items:center;gap:10px">
+                <span class="spinner"></span>
+                <span id="cam-status-text">Membuka lensa kamera...</span>
+              </div>
+              <div id="cam-status-error" class="hidden" style="text-align:center;padding:14px;max-width:320px">
+                <div id="cam-err-title" style="font-weight:700;margin-bottom:6px">Kamera tidak tersedia</div>
+                <div id="cam-err-desc" style="font-size:12px;opacity:0.85;margin-bottom:10px"></div>
+                <div class="row-wrap" style="justify-content:center">
+                  <button id="cam-fb-inline" class="btn btn-amber btn-sm">Gunakan Kamera Bawaan HP</button>
+                  ${onPickGallery ? `<button id="cam-gal-inline" class="btn btn-soft btn-sm">Pilih Galeri</button>` : ''}
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
         <div class="cam-controls">
           <div class="cam-tool-row">
-            <button id="cam-rotate-btn" class="cam-pill-btn cam-pill-accent">🔄 Rotasi: 0°</button>
-            <button id="cam-frame-btn" class="cam-pill-btn">📐 Frame: 16:9</button>
-            <button id="cam-switch-btn" class="cam-pill-btn">🔁 Kamera</button>
+            <button id="cam-rotate-btn" class="cam-pill-btn cam-pill-accent">Rotasi: 0°</button>
+            <button id="cam-frame-btn" class="cam-pill-btn">Horizontal</button>
+            <button id="cam-guide-btn" class="cam-pill-btn">Bingkai 4:3</button>
+            <button id="cam-torch-btn" class="cam-pill-btn hidden">Flash: Off</button>
+            <button id="cam-switch-btn" class="cam-pill-btn">Balik</button>
           </div>
           <div class="cam-shutter-row">
-            <button id="cam-native-btn" class="cam-pill-btn" style="font-size:12px">📁 Kamera HP</button>
+            <div class="row" style="gap:6px">
+              <button id="cam-native-btn" class="cam-pill-btn" style="font-size:11.5px;padding:6px 9px">Kamera HP</button>
+              ${onPickGallery ? `<button id="cam-gal-btn" class="cam-pill-btn" style="font-size:11.5px;padding:6px 9px">Galeri</button>` : ''}
+            </div>
             <button id="cam-shutter-btn" class="cam-shutter-btn" title="Jepret Foto" disabled>
               <span class="cam-shutter-inner"></span>
             </button>
-            <button id="cam-reset-rot-btn" class="cam-pill-btn" style="font-size:12px">↺ Normal</button>
+            <button id="cam-reset-rot-btn" class="cam-pill-btn" style="font-size:11.5px;padding:6px 9px">↺ Normal</button>
           </div>
         </div>
       </div>`;
 
     const videoEl = modalRoot.querySelector('#cam-hidden-video');
     const canvasEl = modalRoot.querySelector('#cam-live-canvas');
+    const flashFx = modalRoot.querySelector('#cam-flash-fx');
     const subEl = modalRoot.querySelector('#cam-sub');
     const gpsChip = modalRoot.querySelector('#cam-gps-chip');
     const statusOverlay = modalRoot.querySelector('#cam-status-overlay');
+    const statusLoading = modalRoot.querySelector('#cam-status-loading');
     const statusText = modalRoot.querySelector('#cam-status-text');
+    const statusError = modalRoot.querySelector('#cam-status-error');
+    const errTitle = modalRoot.querySelector('#cam-err-title');
+    const errDesc = modalRoot.querySelector('#cam-err-desc');
     const rotateBtn = modalRoot.querySelector('#cam-rotate-btn');
     const frameBtn = modalRoot.querySelector('#cam-frame-btn');
+    const guideBtn = modalRoot.querySelector('#cam-guide-btn');
+    const torchBtn = modalRoot.querySelector('#cam-torch-btn');
     const switchBtn = modalRoot.querySelector('#cam-switch-btn');
     const shutterBtn = modalRoot.querySelector('#cam-shutter-btn');
     const nativeBtn = modalRoot.querySelector('#cam-native-btn');
+    const galBtn = modalRoot.querySelector('#cam-gal-btn');
     const resetRotBtn = modalRoot.querySelector('#cam-reset-rot-btn');
 
-    function cleanupHardware() {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
+    function syncShutterGate() {
+      if (!cameraReady) { shutterBtn.disabled = true; return; }
+      if (!withGps) { shutterBtn.disabled = false; return; }
+      const goodGps = Boolean(gps && (gps.accuracy == null || gps.accuracy <= 25));
+      shutterBtn.disabled = !(goodGps || gpsGateReleased);
+    }
+
+    function onVisChange() {
+      if (destroyed) return;
+      if (document.visibilityState === 'hidden') {
+        if (stream) {
+          try { stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+          stream = null;
+        }
+        cameraReady = false;
+      } else if (document.visibilityState === 'visible' && !stream) {
+        startStream();
       }
+    }
+    document.addEventListener('visibilitychange', onVisChange);
+
+    function cleanupHardware() {
+      document.removeEventListener('visibilitychange', onVisChange);
+      if (gpsGateTimer) { clearTimeout(gpsGateTimer); gpsGateTimer = null; }
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       if (watchId != null && navigator.geolocation) {
         try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
         watchId = null;
@@ -286,16 +458,27 @@
     }
 
     function updateToolbarLabels() {
-      const ratioTxt = isVertical ? '9:16' : '16:9';
+      const ratioTxt = isVertical ? '9:16 Vertikal' : (Math.abs(slotAsp - 16 / 9) < 0.05 ? '16:9' : `${slotAsp.toFixed(2)}:1`);
       subEl.textContent = `Frame ${ratioTxt} • Rotasi ${rotationDeg}° • ${facingMode === 'user' ? 'Depan' : 'Belakang'}`;
-      rotateBtn.textContent = `🔄 Rotasi: ${rotationDeg}°`;
-      frameBtn.textContent = isVertical ? '📱 Frame: 9:16' : '📐 Frame: 16:9';
+      rotateBtn.textContent = `Rotasi: ${rotationDeg}°`;
+      frameBtn.textContent = isVertical ? 'Vertikal 9:16' : 'Horizontal';
+      guideBtn.classList.toggle('cam-pill-accent', use43Guide);
+      torchBtn.textContent = torchOn ? 'Flash: On' : 'Flash: Off';
+      torchBtn.classList.toggle('cam-pill-accent', torchOn);
     }
 
     async function updateGpsDetails(posObj) {
       if (!posObj || destroyed) return;
       gps = posObj;
-      gpsChip.textContent = `📍 ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)}`;
+      const acc = posObj.accuracy != null ? Math.round(posObj.accuracy) : null;
+      const isGood = acc == null || acc <= 25;
+      gpsChip.textContent = acc != null
+        ? `${isGood ? 'GPS' : 'Akurasi rendah'} ±${acc}m`
+        : `${gps.lat.toFixed(4)}, ${gps.lng.toFixed(4)}`;
+      gpsChip.style.background = isGood ? 'rgba(22, 163, 74, 0.35)' : 'rgba(245, 158, 11, 0.35)';
+      gpsChip.style.borderColor = isGood ? 'rgba(134, 239, 172, 0.6)' : 'rgba(253, 224, 71, 0.7)';
+      syncShutterGate();
+
       const key = `${gps.lat.toFixed(4)},${gps.lng.toFixed(4)}`;
       if (key === lastGeocodeKey) return;
       lastGeocodeKey = key;
@@ -310,23 +493,34 @@
 
     function startGpsWatch() {
       if (!withGps || !navigator.geolocation) {
-        if (withGps) gpsChip.textContent = '⚠️ GPS tidak tersedia';
+        if (withGps) {
+          gpsChip.textContent = 'GPS tidak tersedia';
+          gpsGateReleased = true;
+          syncShutterGate();
+        }
         return;
       }
+      // Kunci shutter maks 5 detik untuk menunggu sinyal GPS akurat (persis lib/camera_screen.dart)
+      gpsGateTimer = setTimeout(() => {
+        if (!destroyed) {
+          gpsGateReleased = true;
+          if (!gps) gpsChip.textContent = 'GPS lambat (siap jepret)';
+          syncShutterGate();
+        }
+      }, 5000);
+
       global.SitePhoto.getCurrentGpsPosition(7000).then((pos) => {
         if (pos) updateGpsDetails(pos);
       });
       try {
         watchId = navigator.geolocation.watchPosition(
-          (p) => {
-            updateGpsDetails({
-              lat: p.coords.latitude,
-              lng: p.coords.longitude,
-              accuracy: p.coords.accuracy,
-            });
-          },
+          (p) => updateGpsDetails({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
           () => {
-            if (!gps && !destroyed) gpsChip.textContent = '⚠️ Aktifkan Izin Lokasi';
+            if (!gps && !destroyed) {
+              gpsChip.textContent = 'Aktifkan Izin Lokasi';
+              gpsGateReleased = true;
+              syncShutterGate();
+            }
           },
           { enableHighAccuracy: true, maximumAge: 15000, timeout: 12000 },
         );
@@ -349,6 +543,40 @@
       if (cameraReady && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
         global.SitePhoto.drawRotatedCroppedSource(ctx, videoEl, cw, ch, rotationDeg, facingMode === 'user');
       }
+
+      // Bingkai 4:3 + Grid 3x3 Rule-of-Thirds (persis lib/camera_screen.dart)
+      if (use43Guide) {
+        const gRatio = 4 / 3;
+        let gw = cw, gh = ch;
+        if (cw / ch > gRatio) gw = Math.round(ch * gRatio);
+        else gh = Math.round(cw / gRatio);
+        const gx = Math.round((cw - gw) / 2);
+        const gy = Math.round((ch - gh) / 2);
+        ctx.save();
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.fillRect(0, 0, cw, gy);
+        ctx.fillRect(0, gy + gh, cw, ch - (gy + gh));
+        ctx.fillRect(0, gy, gx, gh);
+        ctx.fillRect(gx + gw, gy, cw - (gx + gw), gh);
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(gx, gy, gw, gh);
+        ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+        ctx.lineWidth = 1.2;
+        for (let k = 1; k <= 2; k++) {
+          ctx.beginPath(); ctx.moveTo(gx + (gw * k) / 3, gy); ctx.lineTo(gx + (gw * k) / 3, gy + gh); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(gx, gy + (gh * k) / 3); ctx.lineTo(gx + gw, gy + (gh * k) / 3); ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
+        ctx.fillRect(gx + 10, gy + 10, 236, 22);
+        ctx.fillStyle = '#0F172A';
+        ctx.font = '700 12px Arial, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('BINGKAI 4:3 • HASIL EXCEL FULL', gx + 18, gy + 21);
+        ctx.restore();
+      }
+
       if (withGps) {
         const wm = buildWatermarkObj(gps, address, projectTitle, slotLabel, new Date());
         global.SitePhoto.drawGpsMapStamp(ctx, cw, ch, wm, tileImg);
@@ -356,70 +584,78 @@
       rafId = requestAnimationFrame(drawFrameLoop);
     }
 
+    function showStreamError(title, desc) {
+      statusOverlay.classList.remove('hidden');
+      statusLoading.classList.add('hidden');
+      statusError.classList.remove('hidden');
+      errTitle.textContent = title;
+      errDesc.textContent = desc;
+    }
+
     async function startStream() {
       cameraReady = false;
-      shutterBtn.disabled = true;
+      torchOn = false;
+      torchSupported = false;
+      torchBtn.classList.add('hidden');
+      syncShutterGate();
       statusOverlay.classList.remove('hidden');
+      statusError.classList.add('hidden');
+      statusLoading.classList.remove('hidden');
       statusText.textContent = 'Membuka lensa kamera...';
+
       if (stream) {
         try { stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
         stream = null;
       }
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        statusOverlay.innerHTML = `
-          <div style="text-align:center;padding:14px;max-width:300px">
-            <div style="font-weight:700;margin-bottom:8px">Kamera live butuh HTTPS &amp; izin Safari</div>
-            <button id="cam-fb-inline" class="btn btn-amber btn-sm">📷 Buka Kamera Bawaan iPhone</button>
-          </div>`;
-        const fb = statusOverlay.querySelector('#cam-fb-inline');
-        if (fb) {
-          fb.onclick = () => {
-            destroyed = true;
-            cleanupHardware();
-            modalRoot.innerHTML = '';
-            if (onFallbackFile) onFallbackFile({ aspect: getAspect(), rotationDeg });
-          };
-        }
+        showStreamError('Kamera live butuh HTTPS & izin Browser', 'Gunakan Kamera Bawaan HP atau Galeri di bawah ini.');
         return;
       }
 
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: facingMode },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-          },
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 1920 }, height: { ideal: 1080 } },
           audio: false,
         });
-        if (destroyed) {
-          cleanupHardware();
-          return;
-        }
+        if (destroyed) { cleanupHardware(); return; }
         videoEl.srcObject = stream;
         await videoEl.play();
+        const track = stream.getVideoTracks()[0];
+        if (track && typeof track.getCapabilities === 'function') {
+          try {
+            const caps = track.getCapabilities();
+            if (caps && caps.torch) {
+              torchSupported = true;
+              torchBtn.classList.remove('hidden');
+            }
+          } catch (_) {}
+        }
         cameraReady = true;
         statusOverlay.classList.add('hidden');
-        shutterBtn.disabled = false;
+        syncShutterGate();
       } catch (err) {
         if (destroyed) return;
-        statusOverlay.innerHTML = `
-          <div style="text-align:center;padding:14px;max-width:320px">
-            <div style="font-weight:700;margin-bottom:6px">Izin Kamera Browser Ditolak / Tidak Tersedia</div>
-            <div style="font-size:12px;opacity:0.85;margin-bottom:10px">${esc(err && err.message ? err.message : 'Pastikan izin Kamera & Lokasi aktif di Pengaturan Safari')}</div>
-            <button id="cam-fb-inline" class="btn btn-amber btn-sm">📷 Gunakan Kamera Bawaan HP</button>
-          </div>`;
-        const fb = statusOverlay.querySelector('#cam-fb-inline');
-        if (fb) {
-          fb.onclick = () => {
-            destroyed = true;
-            cleanupHardware();
-            modalRoot.innerHTML = '';
-            if (onFallbackFile) onFallbackFile({ aspect: getAspect(), rotationDeg });
-          };
-        }
+        showStreamError(
+          'Izin Kamera Browser Ditolak / Tidak Tersedia',
+          err && err.message ? err.message : 'Pastikan izin Kamera & Lokasi aktif di Pengaturan Safari/Browser',
+        );
       }
+    }
+
+    const fbInline = modalRoot.querySelector('#cam-fb-inline');
+    if (fbInline) {
+      fbInline.onclick = () => {
+        destroyed = true; cleanupHardware(); modalRoot.innerHTML = '';
+        if (onFallbackFile) onFallbackFile({ aspect: getAspect(), rotationDeg });
+      };
+    }
+    const galInline = modalRoot.querySelector('#cam-gal-inline');
+    if (galInline && onPickGallery) {
+      galInline.onclick = () => {
+        destroyed = true; cleanupHardware(); modalRoot.innerHTML = '';
+        onPickGallery({ aspect: getAspect() });
+      };
     }
 
     updateToolbarLabels();
@@ -427,41 +663,49 @@
     startStream();
     rafId = requestAnimationFrame(drawFrameLoop);
 
-    rotateBtn.onclick = () => {
-      rotationDeg = (rotationDeg + 90) % 360;
-      updateToolbarLabels();
+    rotateBtn.onclick = () => { rotationDeg = (rotationDeg + 90) % 360; updateToolbarLabels(); };
+    resetRotBtn.onclick = () => { rotationDeg = 0; isVertical = false; use43Guide = false; updateToolbarLabels(); };
+    frameBtn.onclick = () => { isVertical = !isVertical; updateToolbarLabels(); };
+    guideBtn.onclick = () => { use43Guide = !use43Guide; updateToolbarLabels(); };
+    torchBtn.onclick = async () => {
+      if (!torchSupported || !stream) return;
+      const track = stream.getVideoTracks()[0];
+      if (!track || typeof track.applyConstraints !== 'function') return;
+      try {
+        torchOn = !torchOn;
+        await track.applyConstraints({ advanced: [{ torch: torchOn }] });
+        updateToolbarLabels();
+      } catch (_) {
+        torchOn = false;
+        updateToolbarLabels();
+      }
     };
-    resetRotBtn.onclick = () => {
-      rotationDeg = 0;
-      isVertical = false;
-      updateToolbarLabels();
-    };
-    frameBtn.onclick = () => {
-      isVertical = !isVertical;
-      updateToolbarLabels();
-    };
-    switchBtn.onclick = () => {
-      facingMode = facingMode === 'environment' ? 'user' : 'environment';
-      updateToolbarLabels();
-      startStream();
-    };
+    switchBtn.onclick = () => { facingMode = facingMode === 'environment' ? 'user' : 'environment'; updateToolbarLabels(); startStream(); };
     nativeBtn.onclick = () => {
-      destroyed = true;
-      cleanupHardware();
-      modalRoot.innerHTML = '';
+      destroyed = true; cleanupHardware(); modalRoot.innerHTML = '';
       if (onFallbackFile) onFallbackFile({ aspect: getAspect(), rotationDeg });
     };
+    if (galBtn && onPickGallery) {
+      galBtn.onclick = () => {
+        destroyed = true; cleanupHardware(); modalRoot.innerHTML = '';
+        onPickGallery({ aspect: getAspect() });
+      };
+    }
     modalRoot.querySelector('#cam-close').onclick = () => {
-      destroyed = true;
-      cleanupHardware();
-      modalRoot.innerHTML = '';
+      destroyed = true; cleanupHardware(); modalRoot.innerHTML = '';
       if (onCancel) onCancel();
     };
 
     shutterBtn.onclick = () => {
       if (!cameraReady || !videoEl.videoWidth || !videoEl.videoHeight) return;
+      if (flashFx) {
+        flashFx.classList.add('active');
+        setTimeout(() => flashFx.classList.remove('active'), 160);
+      }
+      if (navigator.vibrate) { try { navigator.vibrate(25); } catch (_) {} }
+
       const captureTime = new Date();
-      // Tangkap frame mentah HD dari sensor video (sebelum rotasi & stampel agar di layar pratinjau bisa diputar ulang bersih!)
+      // Tangkap frame mentah HD persis orientasi preview (mirror di koordinat video sebelum rotasi -> cocok dengan drawRotatedCroppedSource)
       const rawCanvas = document.createElement('canvas');
       rawCanvas.width = videoEl.videoWidth;
       rawCanvas.height = videoEl.videoHeight;
@@ -493,9 +737,7 @@
         address: snapAddr,
         mapTile: snapTile,
         captureTime,
-        onConfirm: (res) => {
-          if (onCaptured) onCaptured(res);
-        },
+        onConfirm: (res) => { if (onCaptured) onCaptured(res); },
         onRetake: () => {
           openLiveCamera({
             modalRoot,
@@ -505,6 +747,7 @@
             initialAspect: snapAspect,
             onCaptured,
             onFallbackFile,
+            onPickGallery,
             onCancel,
           });
         },

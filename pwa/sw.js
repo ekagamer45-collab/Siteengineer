@@ -1,12 +1,16 @@
-const CACHE_NAME = 'sitereport-pwa-v4';
+const CACHE_NAME = 'sitereport-pwa-v5';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
+  './icons.js',
+  './zip.js',
   './api.js',
   './photo.js',
   './camera.js',
+  './rehab_export.js',
   './export.js',
+  './send_report.js',
   './modals.js',
   './admin.js',
   './app.js',
@@ -15,6 +19,8 @@ const SHELL_ASSETS = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
+  './icons/app_logo.png',
+  './icons/default_ttd_pengawas.jpg',
 ];
 
 self.addEventListener('install', (event) => {
