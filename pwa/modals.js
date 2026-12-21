@@ -560,7 +560,10 @@
         const count = await client.restoreDeviceBackup(d.rawWorkspace);
         modalRoot.innerHTML = '';
         onRestored();
-        onToast(`Workspace dari "${d.deviceName}" dipulihkan (${count} foto).`);
+        onToast(`Workspace dari "${d.deviceName}" dipulihkan (${count} foto). Memuat foto HD...`);
+        if (typeof client.hydrateMissingHdPhotos === 'function') {
+          client.hydrateMissingHdPhotos({ concurrency: 2 }).then((hdCnt) => { if (hdCnt > 0) onRestored(); }).catch(() => {});
+        }
       };
     });
     modalRoot.querySelectorAll('[data-rev-gal]').forEach((b) => {

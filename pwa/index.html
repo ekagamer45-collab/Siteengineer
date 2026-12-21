@@ -33,13 +33,14 @@
     </div>
   </div>
 
-  <!-- Input tersembunyi di DOM untuk kestabilan Safari iOS -->
+  <!-- Input tersembunyi di DOM untuk kestabilan Safari iOS (khusus file foto saja — PRD G2) -->
   <input id="camera-file-input" type="file" accept="image/*" capture="environment" class="hidden" />
-  <input id="gallery-file-input" type="file" accept="image/*" class="hidden" />
+  <input id="gallery-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/gif,image/bmp,image/*" class="hidden" />
   <input id="backup-file-input" type="file" accept=".zip,.json,application/zip,application/json" class="hidden" />
   <input id="xlsx-import-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden" />
 
   <div id="modal-root"></div>
+  <nav id="bottom-nav-root" class="bottom-nav hidden" aria-label="Navigasi Program Utama"></nav>
   <div id="snackbar-root" class="snackbar-host hidden"></div>
   <div id="print-root" class="print-only"></div>
 

@@ -393,9 +393,9 @@
   /**
    * 2. Penampil Foto Layar Penuh (Zoom 1x-6x, Swipe/Prev/Next, Share, Save, Hapus)
    */
-  function openFullscreenPhotoModal({ modalRoot, src, title = 'Foto', gpsMeta = null, onDelete = null, items = null, startIndex = 0 }) {
+  function openFullscreenPhotoModal({ modalRoot, src, title = 'Foto', gpsMeta = null, onDelete = null, items = null, startIndex = 0, client = null }) {
     const list = Array.isArray(items) && items.length
-      ? items
+      ? items.map((x) => ({ ...x }))
       : [{ src, title, gpsMeta }];
     let idx = Math.max(0, Math.min(list.length - 1, Number(startIndex || 0)));
     let zoom = 1;
@@ -403,13 +403,46 @@
     let panY = 0;
     let dragging = false;
     let sx = 0, sy = 0;
+    let destroyed = false;
 
     const host = document.createElement('div');
     host.className = 'fs-photo-overlay';
     document.body.appendChild(host);
 
     function destroy() {
+      destroyed = true;
       if (host.parentNode) host.parentNode.removeChild(host);
+    }
+
+    async function maybeUpgradeCurrentToHd(atIdx) {
+      const item = list[atIdx];
+      if (!item || item._hdLoaded || item._hdLoading) return;
+      const canLoad = typeof item.loadHd === 'function' || (item.driveId && client && typeof client.downloadPhotoFromDrive === 'function');
+      if (!canLoad) return;
+      item._hdLoading = true;
+      const chip = host.querySelector('#fs-hd-chip');
+      if (chip) { chip.textContent = 'Memuat HD...'; chip.classList.remove('hidden'); }
+      try {
+        const hd = typeof item.loadHd === 'function'
+          ? await item.loadHd()
+          : await client.downloadPhotoFromDrive(item.driveId);
+        if (hd && !destroyed) {
+          item.src = hd;
+          item._hdLoaded = true;
+          if (typeof item.onHdLoaded === 'function') item.onHdLoaded(hd);
+          if (idx === atIdx) {
+            const imgEl = host.querySelector('#fs-img');
+            const dlEl = host.querySelector('#fs-dl');
+            if (imgEl) imgEl.src = hd;
+            if (dlEl) dlEl.href = hd;
+            const c2 = host.querySelector('#fs-hd-chip');
+            if (c2) { c2.textContent = 'HD'; c2.style.background = 'rgba(21,128,61,0.88)'; c2.classList.remove('hidden'); }
+          }
+        }
+      } catch (_) {
+      } finally {
+        item._hdLoading = false;
+      }
     }
 
     function draw() {
@@ -419,6 +452,7 @@
       const gpsLine = meta && meta.hasGps
         ? `GPS: ${Number(meta.lat).toFixed(5)}, ${Number(meta.lng).toFixed(5)}${meta.address ? ` • ${meta.address}` : ''}`
         : '';
+      const showHdChip = Boolean(cur._hdLoaded || cur._hdLoading || cur.loadHd || cur.driveId);
 
       host.innerHTML = `
         <div class="fs-topbar">
@@ -427,6 +461,7 @@
             <div class="topbar-title">${esc(cur.title || 'Foto')}${list.length > 1 ? ` (${idx + 1}/${list.length})` : ''}</div>
             ${gpsLine ? `<div class="topbar-sub">${esc(gpsLine)}</div>` : ''}
           </div>
+          <span id="fs-hd-chip" class="cam-gps-chip ${showHdChip ? '' : 'hidden'}" style="font-size:11px;padding:3px 8px;${cur._hdLoaded ? 'background:rgba(21,128,61,0.88)' : ''}">${cur._hdLoaded ? 'HD' : (cur._hdLoading ? 'Memuat HD...' : 'HD')}</span>
           <button id="fs-share" class="icon-btn" title="Bagikan">${ico('share', 18)}</button>
           <a id="fs-dl" href="${esc(curSrc)}" download="${esc(safeSeg(cur.title || 'foto'))}.jpg" class="icon-btn" title="Simpan ke HP" style="text-decoration:none">${ico('download', 18)}</a>
           ${onDelete && list.length === 1 ? `<button id="fs-del" class="icon-btn" style="background:rgba(220,38,38,0.45)" title="Hapus">${ico('trash', 18)}</button>` : ''}
@@ -447,6 +482,7 @@
       host.querySelector('#fs-zout').onclick = () => { zoom = Math.max(1, +(zoom - 0.5).toFixed(2)); if (zoom === 1) { panX = 0; panY = 0; } draw(); };
       host.querySelector('#fs-zin').onclick = () => { zoom = Math.min(6, +(zoom + 0.5).toFixed(2)); draw(); };
       host.querySelector('#fs-zrst').onclick = () => { zoom = 1; panX = 0; panY = 0; draw(); };
+      maybeUpgradeCurrentToHd(idx);
 
       const prevBtn = host.querySelector('#fs-prev');
       const nextBtn = host.querySelector('#fs-next');
@@ -611,8 +647,14 @@
       modalRoot.querySelectorAll('[data-gidx]').forEach((card) => {
         card.onclick = () => {
           const vi = Number(card.getAttribute('data-gidx'));
-          const items = visible.map((x) => ({ src: hdCache[x.key] || x.thumb, title: x.label }));
-          openFullscreenPhotoModal({ modalRoot, items, startIndex: vi });
+          const items = visible.map((x) => ({
+            src: hdCache[x.key] || x.thumb,
+            title: x.label,
+            driveId: x.driveId,
+            _hdLoaded: Boolean(hdCache[x.key]),
+            onHdLoaded: (hd) => { hdCache[x.key] = hd; updateTileInPlace(x); },
+          }));
+          openFullscreenPhotoModal({ modalRoot, items, startIndex: vi, client });
         };
       });
       modalRoot.querySelector('#gal-repair').onclick = async () => {

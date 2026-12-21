@@ -284,28 +284,102 @@
     }
   }
 
+  const ALLOWED_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'bmp', 'gif', 'avif']);
+
+  /** Validasi ketat khusus berkas foto/gambar saja (menolak video, PDF, dokumen, audio, arsip) — PRD G2 */
+  function validateImageFileOnly(file) {
+    if (!file || typeof file !== 'object') {
+      return { ok: false, reason: 'Berkas tidak ditemukan.' };
+    }
+    const name = String(file.name || '').trim();
+    const mime = String(file.type || '').trim().toLowerCase();
+    const extMatch = /\.([a-z0-9]+)$/i.exec(name);
+    const ext = extMatch ? extMatch[1].toLowerCase() : '';
+
+    // Tolak tegas MIME non-gambar (video/*, application/*, audio/*, text/*)
+    if (mime && !mime.startsWith('image/')) {
+      return {
+        ok: false,
+        reason: `Berkas "${name || mime}" bukan file foto. Hanya file foto (JPG, PNG, WEBP, HEIC) yang dapat diinput.`,
+      };
+    }
+    // Jika MIME kosong (sering terjadi di File Picker iOS/Media Lainnya), wajib cocok ekstensi gambar!
+    if (!mime) {
+      if (!ext || !ALLOWED_IMAGE_EXTS.has(ext)) {
+        return {
+          ok: false,
+          reason: `Format berkas "${name || 'tidak dikenal'}" bukan file foto. Hanya file foto (JPG, PNG, WEBP, HEIC) yang diperbolehkan.`,
+        };
+      }
+    } else if (ext && !ALLOWED_IMAGE_EXTS.has(ext) && mime === 'image/svg+xml') {
+      return {
+        ok: false,
+        reason: 'Berkas vektor SVG tidak didukung sebagai foto lapangan. Pilih file foto JPG, PNG, WEBP, atau HEIC.',
+      };
+    }
+    return { ok: true, reason: '' };
+  }
+
   function loadImageFromFile(file) {
     if (typeof file === 'string') {
       return loadImageFromDataUrl(file).then((img) => ({ img, dataUrl: file }));
     }
     if (file && typeof HTMLCanvasElement !== 'undefined' && file instanceof HTMLCanvasElement) {
-      const dataUrl = file.toDataURL('image/jpeg', 0.92);
+      const dataUrl = file.toDataURL('image/jpeg', 0.93);
       return loadImageFromDataUrl(dataUrl).then((img) => ({ img, dataUrl }));
     }
     if (file && typeof HTMLImageElement !== 'undefined' && file instanceof HTMLImageElement) {
       return Promise.resolve({ img: file, dataUrl: file.src || '' });
     }
-    return new Promise((resolve, reject) => {
+    const check = validateImageFileOnly(file);
+    if (!check.ok) {
+      return Promise.reject(new Error(check.reason));
+    }
+    const readViaFileReader = () => new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Gagal membaca berkas gambar.'));
       reader.onload = () => {
         const img = new Image();
-        img.onload = () => resolve({ img, dataUrl: reader.result });
-        img.onerror = () => reject(new Error('Format gambar tidak didukung browser.'));
+        img.onload = () => {
+          if (!img.naturalWidth || !img.naturalHeight) {
+            reject(new Error('Berkas bukan foto yang valid atau gambar rusak.'));
+            return;
+          }
+          resolve({ img, dataUrl: reader.result });
+        };
+        img.onerror = () => reject(new Error('Berkas tidak dapat dibuka sebagai foto. Pastikan yang dipilih adalah file foto (JPG/PNG/WEBP/HEIC).'));
         img.src = reader.result;
       };
       reader.readAsDataURL(file);
     });
+
+    // Jalur cepat & hemat RAM Safari iOS: URL.createObjectURL (tanpa encode base64 multi-MB), fallback ke FileReader
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      return new Promise((resolve, reject) => {
+        let objUrl = '';
+        try {
+          objUrl = URL.createObjectURL(file);
+        } catch (_) {
+          readViaFileReader().then(resolve, reject);
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          try { URL.revokeObjectURL(objUrl); } catch (_) {}
+          if (!img.naturalWidth || !img.naturalHeight) {
+            reject(new Error('Berkas bukan foto yang valid atau gambar rusak.'));
+            return;
+          }
+          resolve({ img, dataUrl: '' });
+        };
+        img.onerror = () => {
+          try { URL.revokeObjectURL(objUrl); } catch (_) {}
+          readViaFileReader().then(resolve, reject);
+        };
+        img.src = objUrl;
+      });
+    }
+    return readViaFileReader();
   }
 
   function loadImageFromDataUrl(dataUrl) {
@@ -716,6 +790,50 @@
   }
 
   let _reuseRotCanvas = null;
+  let _reuseStepCanvas = null;
+
+  /**
+   * Downscale progresif 2 tahap berkualitas tinggi (PRD G6):
+   * Mencegah foto galeri resolusi tinggi (12MP-48MP dari iPhone/HP) terlihat agak lunak/buram
+   * saat diperkecil langsung dalam satu langkah pada kanvas WebKit/Safari.
+   */
+  function drawSharpResized(ctx, source, sx, sy, sw, sh, dx, dy, dw, dh) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    if (sw <= dw * 2.1 && sh <= dh * 2.1) {
+      ctx.drawImage(source, sx, sy, sw, sh, dx, dy, dw, dh);
+      return;
+    }
+    const midW = Math.max(Math.round(dw * 1.85), Math.round(sw * 0.5));
+    const midH = Math.max(Math.round(dh * 1.85), Math.round(sh * 0.5));
+    if (!_reuseStepCanvas) _reuseStepCanvas = document.createElement('canvas');
+    if (_reuseStepCanvas.width !== midW || _reuseStepCanvas.height !== midH) {
+      _reuseStepCanvas.width = midW;
+      _reuseStepCanvas.height = midH;
+    }
+    const sctx = _reuseStepCanvas.getContext('2d');
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.clearRect(0, 0, midW, midH);
+    sctx.imageSmoothingEnabled = true;
+    sctx.imageSmoothingQuality = 'high';
+    sctx.drawImage(source, sx, sy, sw, sh, 0, 0, midW, midH);
+
+    // Jika rasio masih sangat besar (misal 48MP 8064px -> 1440px), haluskan satu langkah tambahan
+    if (midW > dw * 2.1 || midH > dh * 2.1) {
+      const mid2W = Math.max(Math.round(dw * 1.5), Math.round(midW * 0.5));
+      const mid2H = Math.max(Math.round(dh * 1.5), Math.round(midH * 0.5));
+      const c2 = document.createElement('canvas');
+      c2.width = mid2W;
+      c2.height = mid2H;
+      const c2ctx = c2.getContext('2d');
+      c2ctx.imageSmoothingEnabled = true;
+      c2ctx.imageSmoothingQuality = 'high';
+      c2ctx.drawImage(_reuseStepCanvas, 0, 0, midW, midH, 0, 0, mid2W, mid2H);
+      ctx.drawImage(c2, 0, 0, mid2W, mid2H, dx, dy, dw, dh);
+      return;
+    }
+    ctx.drawImage(_reuseStepCanvas, 0, 0, midW, midH, dx, dy, dw, dh);
+  }
 
   function drawCenteredCroppedImage(ctx, source, targetW, targetH, cropRect = null) {
     const srcW = source.videoWidth || source.naturalWidth || source.width;
@@ -730,7 +848,7 @@
       const dh = Math.round(srcH * ratio);
       const dx = Math.round((targetW - dw) / 2);
       const dy = Math.round((targetH - dh) / 2);
-      ctx.drawImage(source, 0, 0, srcW, srcH, dx, dy, dw, dh);
+      drawSharpResized(ctx, source, 0, 0, srcW, srcH, dx, dy, dw, dh);
       return;
     }
 
@@ -739,7 +857,7 @@
       const sy = Math.max(0, Math.min(srcH - 1, Math.round(cropRect.top * srcH)));
       const sw = Math.max(1, Math.min(srcW - sx, Math.round(cropRect.width * srcW)));
       const sh = Math.max(1, Math.min(srcH - sy, Math.round(cropRect.height * srcH)));
-      ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetW, targetH);
+      drawSharpResized(ctx, source, sx, sy, sw, sh, 0, 0, targetW, targetH);
       return;
     }
 
@@ -754,7 +872,7 @@
       sh = Math.round(srcW / targetRatio);
       sy = Math.round((srcH - sh) / 2);
     }
-    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetW, targetH);
+    drawSharpResized(ctx, source, sx, sy, sw, sh, 0, 0, targetW, targetH);
   }
 
   /**
@@ -783,6 +901,8 @@
     const tctx = _reuseRotCanvas.getContext('2d');
     tctx.setTransform(1, 0, 0, 1, 0, 0);
     tctx.clearRect(0, 0, tw, th);
+    tctx.imageSmoothingEnabled = true;
+    tctx.imageSmoothingQuality = 'high';
     tctx.translate(tw / 2, th / 2);
     if (rot !== 0) tctx.rotate((rot * Math.PI) / 180);
     if (mirror) tctx.scale(-1, 1);
@@ -799,11 +919,37 @@
       mirror = false,
       cropRect = null,
       mapTileImg = null,
-      longSide = 1920,
-      jpegQuality = 0.90,
+      longSide = 2048,
+      jpegQuality = 0.94,
+      forceLongSide = false,
     } = options;
 
-    const dims = computeTargetDimensions(aspect, longSide);
+    // Pertahankan ketajaman piksel asli foto galeri/HP: tidak memaksa upscale foto HD < 2048px (PRD G6)
+    const rawW = source.videoWidth || source.naturalWidth || source.width || 0;
+    const rawH = source.videoHeight || source.naturalHeight || source.height || 0;
+    const rot = ((Number(rotationDeg) || 0) % 360 + 360) % 360;
+    const effSrcW = (rot === 90 || rot === 270) ? rawH : rawW;
+    const effSrcH = (rot === 90 || rot === 270) ? rawW : rawH;
+    let srcCropLong = Math.max(effSrcW, effSrcH);
+    if (effSrcW > 0 && effSrcH > 0) {
+      if (cropRect && !cropRect.isFit && Number(cropRect.width) > 0 && Number(cropRect.height) > 0) {
+        srcCropLong = Math.max(
+          Math.round(effSrcW * Number(cropRect.width)),
+          Math.round(effSrcH * Number(cropRect.height)),
+        );
+      } else if (!cropRect) {
+        const safeAsp = Number(aspect) > 0.2 ? Number(aspect) : (16 / 9);
+        const srcAsp = effSrcW / effSrcH;
+        srcCropLong = srcAsp > safeAsp
+          ? Math.max(Math.round(effSrcH * safeAsp), effSrcH)
+          : Math.max(effSrcW, Math.round(effSrcW / safeAsp));
+      }
+    }
+    const effectiveLong = (!forceLongSide && srcCropLong > 0)
+      ? Math.min(longSide, Math.max(srcCropLong, 1280))
+      : longSide;
+
+    const dims = computeTargetDimensions(aspect, effectiveLong);
     const hasValidGps = Boolean(withGps && wm && wm.lat != null && wm.lng != null);
     let tile = mapTileImg;
     if (hasValidGps && !tile) {
@@ -814,6 +960,8 @@
     canvas.width = dims.w;
     canvas.height = dims.h;
     const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = cropRect && cropRect.isFit ? '#181A1F' : '#0F172A';
     ctx.fillRect(0, 0, dims.w, dims.h);
     drawRotatedCroppedSource(ctx, source, dims.w, dims.h, rotationDeg, mirror, cropRect);
@@ -825,12 +973,16 @@
     const hdDataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
     const hdBase64 = hdDataUrl.split(',')[1] || '';
 
-    const tScale = Math.min(1, 240 / Math.max(dims.w, dims.h));
+    // Thumbnail tajam 480px q=0.72 (masih hemat ~15-24KB untuk sinkron cepat, jauh lebih jelas dari 240px!)
+    const tScale = Math.min(1, 480 / Math.max(dims.w, dims.h));
     const tCanvas = document.createElement('canvas');
     tCanvas.width = Math.max(1, Math.round(dims.w * tScale));
     tCanvas.height = Math.max(1, Math.round(dims.h * tScale));
-    tCanvas.getContext('2d').drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
-    const thumbBase64 = (tCanvas.toDataURL('image/jpeg', 0.48).split(',')[1]) || '';
+    const tctx = tCanvas.getContext('2d');
+    tctx.imageSmoothingEnabled = true;
+    tctx.imageSmoothingQuality = 'high';
+    tctx.drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
+    const thumbBase64 = (tCanvas.toDataURL('image/jpeg', 0.72).split(',')[1]) || '';
 
     return {
       width: dims.w,
@@ -851,12 +1003,46 @@
     const img = await loadImageFromDataUrl(dataUrl);
     const srcW = img.naturalWidth || img.width;
     const srcH = img.naturalHeight || img.height;
-    const scale = Math.min(1, 240 / Math.max(srcW, srcH));
+    const scale = Math.min(1, 480 / Math.max(srcW, srcH));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(srcW * scale));
     canvas.height = Math.max(1, Math.round(srcH * scale));
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    return (canvas.toDataURL('image/jpeg', 0.48).split(',')[1]) || '';
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return (canvas.toDataURL('image/jpeg', 0.72).split(',')[1]) || '';
+  }
+
+  /** Optimasi ulang dataUrl foto untuk ekspor Excel/PDF sesuai preset kualitas & batas ukuran tanpa buram (PRD G3+G6) */
+  async function reencodeDataUrlForExport(dataUrl, { maxLongSide = 2048, quality = 0.94 } = {}) {
+    if (!dataUrl || typeof dataUrl !== 'string') return '';
+    try {
+      const img = await loadImageFromDataUrl(dataUrl);
+      const sw = img.naturalWidth || img.width;
+      const sh = img.naturalHeight || img.height;
+      if (!sw || !sh) return dataUrl;
+      const maxDim = Math.max(sw, sh);
+      // Jika sudah sesuai batas dan kualitas tinggi (>=0.92), pertahankan dataUrl HD asli tanpa re-kompresi!
+      if (maxDim <= maxLongSide && quality >= 0.92 && dataUrl.startsWith('data:image/jpeg')) {
+        return dataUrl;
+      }
+      const scale = Math.min(1, maxLongSide / maxDim);
+      const w = Math.max(1, Math.round(sw * scale));
+      const h = Math.max(1, Math.round(sh * scale));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+      drawSharpResized(ctx, img, 0, 0, sw, sh, 0, 0, w, h);
+      return c.toDataURL('image/jpeg', Math.max(0.68, Math.min(0.96, Number(quality) || 0.92)));
+    } catch (_) {
+      return dataUrl;
+    }
   }
 
   /**
@@ -986,6 +1172,8 @@
     drawRotatedCroppedSource,
     loadImageFromFile,
     loadImageFromDataUrl,
+    validateImageFileOnly,
+    reencodeDataUrlForExport,
     encodeProcessedCanvasOrImage,
     encodeProcessedSlotPhoto,
     encodeThumbnailFromDataUrl,

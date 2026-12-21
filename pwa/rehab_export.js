@@ -103,11 +103,15 @@
   function createPage(landscape = false, scaleFactor = 1.0) {
     const ptW = landscape ? PT_L_W : PT_P_W;
     const ptH = landscape ? PT_L_H : PT_P_H;
-    const dpiScale = (1240 / PT_P_W) * Math.max(0.55, Math.min(1.15, Number(scaleFactor) || 1.0));
+    // Basis resolusi HD Cetak: 2000px sisi pendek (~242 DPI pada 100%, 1400px pada 70%, hingga 2500px / ~302 DPI pada 125%) — PRD G3
+    const clampedScale = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
+    const dpiScale = (2000 / PT_P_W) * clampedScale;
     const c = document.createElement('canvas');
     c.width = Math.round(ptW * dpiScale);
     c.height = Math.round(ptH * dpiScale);
     const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.scale(c.width / ptW, c.height / ptH);
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, ptW, ptH);

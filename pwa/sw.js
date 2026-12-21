@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sitereport-pwa-v6';
+const CACHE_NAME = 'sitereport-pwa-v8';
 const SHELL_ASSETS = [
   './',
   './index.html',

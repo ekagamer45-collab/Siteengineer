@@ -33,6 +33,7 @@
 
   const client = new SiteApiClient();
   const rootEl = document.getElementById('app');
+  const bottomNavRoot = document.getElementById('bottom-nav-root');
   const modalRoot = document.getElementById('modal-root');
   const snackbarRoot = document.getElementById('snackbar-root');
   const cameraInput = document.getElementById('camera-file-input');
@@ -316,14 +317,42 @@
     scheduleCloudAutoSave();
   }
 
-  async function pickAndSavePhoto({ scope, slotId, aspect = 16 / 9, initialRotation = 0, label, projectTitle, targetMetaMap, onDone, withGps }) {
+  let _hdHydrateRenderTimer = null;
+  function kickBackgroundHdHydration() {
+    if (!client.currentUser || client.isAdmin(client.currentUser)) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    client.hydrateMissingHdPhotos({
+      concurrency: 2,
+      onPhotoHydrated: () => {
+        clearTimeout(_hdHydrateRenderTimer);
+        _hdHydrateRenderTimer = setTimeout(() => {
+          const activeTag = document.activeElement && document.activeElement.tagName;
+          const typing = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+          const modalOpen = Boolean(modalRoot && modalRoot.innerHTML.trim());
+          if (!typing && !modalOpen) render();
+        }, 450);
+      },
+    }).catch(() => {});
+  }
+
+  async function pickAndSavePhoto({ scope, slotId, aspect = 16 / 9, initialRotation = 0, label, projectTitle, targetMetaMap, onDone, withGps = false, sourceMode = null }) {
     const targetAspect = Number(aspect) > 0 ? Number(aspect) : 16 / 9;
-    const input = withGps ? cameraInput : galleryInput;
+    const useNativeCamera = sourceMode ? (sourceMode === 'camera') : Boolean(withGps);
+    const input = useNativeCamera ? cameraInput : galleryInput;
     input.value = '';
     input.onchange = async () => {
       const file = input.files && input.files[0];
       if (!file) return;
-      showBlockingBusy('Memuat Pratinjau Foto...', 'Menyiapkan editor crop & GPS Map Camera...');
+      // Validasi ketat khusus file foto saja (PRD G2: tolak video, PDF, dokumen, audio)
+      if (global.SitePhoto && global.SitePhoto.validateImageFileOnly) {
+        const chk = global.SitePhoto.validateImageFileOnly(file);
+        if (!chk.ok) {
+          input.value = '';
+          showAlertModal('Bukan File Foto', chk.reason, 'warn');
+          return;
+        }
+      }
+      showBlockingBusy('Memuat Pratinjau Foto HD...', 'Menyiapkan editor crop & GPS Map Camera...');
       try {
         const { img } = await global.SitePhoto.loadImageFromFile(file);
         closeModal();
@@ -386,11 +415,21 @@
     });
   }
 
+  /**
+   * Modal Aksi Slot Foto (PRD G1 & G2):
+   * - Tepat 3 opsi pengambilan foto:
+   *   1. Kamera Bawaan + GPS
+   *   2. Kamera Bawaan + Tanpa GPS
+   *   3. Ambil dari Galeri + Media Lainnya (khusus file foto saja)
+   * - Otomatis memuat resolusi HD dari Google Drive jika foto lama masih berupa preview/thumbnail.
+   */
   function openPhotoActionModal({ scope, slotId, aspect = 16 / 9, label, projectTitle, targetMetaMap, allowGallery = true, onChanged }) {
     const targetAspect = Number(aspect) > 0 ? Number(aspect) : 16 / 9;
     const entry = getPhotoEntry(scope, slotId);
-    const src = photoSrc(entry);
+    let curSrc = photoSrc(entry);
     const meta = targetMetaMap && targetMetaMap[slotId];
+    const hasHd = Boolean(entry && entry.hdDataUrl && entry.hdDataUrl.length > 16000);
+    const needsAutoHd = Boolean(entry && !hasHd && (entry.driveId || entry.thumbBase64));
 
     modalRoot.innerHTML = `
       <div class="modal-backdrop">
@@ -399,88 +438,91 @@
             <strong style="font-size:15px">${esc(label || slotId)}</strong>
             <button id="m-x" class="btn btn-soft btn-sm">Tutup</button>
           </div>
-          ${src ? `<img id="m-prev-img" class="modal-preview-img" src="${src}" alt="Preview" style="cursor:zoom-in" title="Ketuk untuk layar penuh" />` : `<div class="muted">Belum ada foto pada slot ini.</div>`}
-          ${meta && meta.hasGps
-            ? `<div class="badge badge-ok" style="align-self:flex-start">${ico('check', 13)} GPS: ${Number(meta.lat).toFixed(5)}, ${Number(meta.lng).toFixed(5)}${meta.address ? ` • ${esc(meta.address)}` : ''}</div>`
-            : (entry ? `<div class="badge badge-warn" style="align-self:flex-start">${ico('warn', 13)} Foto Tanpa GPS</div>` : '')}
+          ${curSrc ? `<img id="m-prev-img" class="modal-preview-img" src="${curSrc}" alt="Preview" style="cursor:zoom-in" title="Ketuk untuk layar penuh" />` : `<div class="muted">Belum ada foto pada slot ini.</div>`}
+          <div class="row-wrap" style="gap:6px">
+            ${meta && meta.hasGps
+              ? `<div class="badge badge-ok">${ico('check', 13)} GPS: ${Number(meta.lat).toFixed(5)}, ${Number(meta.lng).toFixed(5)}${meta.address ? ` • ${esc(meta.address)}` : ''}</div>`
+              : (entry ? `<div class="badge badge-warn">${ico('warn', 13)} Foto Tanpa GPS</div>` : '')}
+            ${entry ? `<div id="m-hd-badge" class="badge ${hasHd ? 'badge-ok' : 'badge-warn'}">${hasHd ? 'HD Jelas' : (needsAutoHd ? 'Memuat HD...' : 'Preview')}</div>` : ''}
+          </div>
           <div class="stack">
-            <button id="m-gps-live" class="btn btn-primary btn-block">${ico('camera', 17)} Kamera Live + Stampel GPS</button>
-            <button id="m-live-nogps" class="btn btn-soft btn-block">${ico('camera', 17)} Kamera Live Tanpa GPS</button>
-            <button id="m-gps-native" class="btn btn-outline btn-block">${ico('phone', 17)} Kamera Bawaan HP + GPS</button>
+            <button id="m-cam-gps" class="btn btn-primary btn-block">${ico('camera', 17)} 1. Kamera Bawaan + GPS</button>
+            <button id="m-cam-nogps" class="btn btn-soft btn-block">${ico('phone', 17)} 2. Kamera Bawaan + Tanpa GPS</button>
             ${allowGallery
-              ? `<button id="m-gal" class="btn btn-outline btn-block">${ico('gallery', 17)} Pilih dari Galeri + Crop Manual</button>`
+              ? `<button id="m-gal" class="btn btn-outline btn-block">${ico('gallery', 17)} 3. Ambil dari Galeri + Media Lainnya</button>`
               : `<div class="alert-box alert-warn" style="font-size:12px">Galeri dinonaktifkan di Pengaturan Proyek (wajib Kamera GPS).</div>`}
-            ${entry && src ? `
+            ${entry && curSrc ? `
               <div class="row">
-                <button id="m-fs" class="btn btn-soft btn-sm" style="flex:1">${ico('zoomIn', 15)} Layar Penuh</button>
-                <a href="${src}" download="${esc(slotId)}.jpg" class="btn btn-outline btn-sm" style="flex:1;text-decoration:none">${ico('download', 15)} Simpan HP</a>
+                <button id="m-fs" class="btn btn-soft btn-sm" style="flex:1">${ico('zoomIn', 15)} Layar Penuh (HD)</button>
+                <a id="m-save-hp" href="${curSrc}" download="${esc(slotId)}.jpg" class="btn btn-outline btn-sm" style="flex:1;text-decoration:none">${ico('download', 15)} Simpan HP</a>
               </div>` : ''}
-            ${entry && entry.driveId && !entry.hdDataUrl ? `<button id="m-hd" class="btn btn-outline btn-block">${ico('cloudDown', 16)} Muat Resolusi HD dari Drive</button>` : ''}
             ${entry ? `<button id="m-del" class="btn btn-danger btn-block">${ico('trash', 16)} Hapus Foto Ini</button>` : ''}
           </div>
         </div>
       </div>`;
 
-    modalRoot.querySelector('#m-x').onclick = closeModal;
+    let closed = false;
+    modalRoot.querySelector('#m-x').onclick = () => { closed = true; closeModal(); };
 
-    const launchLive = (withGps) => {
+    // PRD G1: Otomatis upgrade pratinjau modal ke resolusi HD dari Google Drive tanpa perlu klik manual
+    if (needsAutoHd) {
+      client.ensurePhotoHd(scope, slotId).then((hdUrl) => {
+        if (closed || !hdUrl) return;
+        curSrc = hdUrl;
+        const imgEl = modalRoot.querySelector('#m-prev-img');
+        const saveEl = modalRoot.querySelector('#m-save-hp');
+        const badgeEl = modalRoot.querySelector('#m-hd-badge');
+        if (imgEl) imgEl.src = hdUrl;
+        if (saveEl) saveEl.href = hdUrl;
+        if (badgeEl) {
+          const isHdNow = hdUrl.length > 16000;
+          badgeEl.textContent = isHdNow ? 'HD Jelas' : 'Lokal';
+          badgeEl.className = `badge ${isHdNow ? 'badge-ok' : 'badge-warn'}`;
+        }
+        if (onChanged) onChanged();
+      }).catch(() => {
+        const badgeEl = modalRoot.querySelector('#m-hd-badge');
+        if (badgeEl && !closed) badgeEl.textContent = 'Preview Offline';
+      });
+    }
+
+    modalRoot.querySelector('#m-cam-gps').onclick = () => {
+      closed = true;
       closeModal();
-      if (global.SiteCamera && global.SiteCamera.openLiveCamera) {
-        global.SiteCamera.openLiveCamera({
-          modalRoot,
-          slotLabel: label,
-          projectTitle,
-          withGps,
-          initialAspect: targetAspect,
-          onCaptured: async ({ out, gps, address, captureTime }) => {
-            await saveCapturedPhotoResult({
-              scope, slotId, targetMetaMap, onDone: onChanged, withGps, out, gps, address, captureTime,
-            });
-          },
-          onPickGallery: allowGallery ? () => {
-            pickAndSavePhoto({ scope, slotId, aspect: targetAspect, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: false });
-          } : null,
-          onFallbackFile: ({ aspect: fbAspect, rotationDeg: fbRot } = {}) => {
-            pickAndSavePhoto({
-              scope,
-              slotId,
-              aspect: fbAspect || targetAspect,
-              initialRotation: fbRot || 0,
-              label,
-              projectTitle,
-              targetMetaMap,
-              onDone: onChanged,
-              withGps,
-            });
-          },
-        });
-      } else {
-        pickAndSavePhoto({ scope, slotId, aspect: targetAspect, label, projectTitle, targetMetaMap, onDone: onChanged, withGps });
-      }
+      pickAndSavePhoto({ scope, slotId, aspect: targetAspect, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: true, sourceMode: 'camera' });
     };
-
-    modalRoot.querySelector('#m-gps-live').onclick = () => launchLive(true);
-    modalRoot.querySelector('#m-live-nogps').onclick = () => launchLive(false);
-    modalRoot.querySelector('#m-gps-native').onclick = () => {
+    modalRoot.querySelector('#m-cam-nogps').onclick = () => {
+      closed = true;
       closeModal();
-      pickAndSavePhoto({ scope, slotId, aspect: targetAspect, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: true });
+      pickAndSavePhoto({ scope, slotId, aspect: targetAspect, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: false, sourceMode: 'camera' });
     };
     const galBtn = modalRoot.querySelector('#m-gal');
     if (galBtn) {
       galBtn.onclick = () => {
+        closed = true;
         closeModal();
-        pickAndSavePhoto({ scope, slotId, aspect: targetAspect, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: false });
+        pickAndSavePhoto({ scope, slotId, aspect: targetAspect, label, projectTitle, targetMetaMap, onDone: onChanged, withGps: false, sourceMode: 'gallery' });
       };
     }
 
     const openFs = () => {
+      closed = true;
       closeModal();
       if (global.SiteSend && global.SiteSend.openFullscreenPhotoModal) {
+        const freshEntry = getPhotoEntry(scope, slotId);
+        const freshSrc = photoSrc(freshEntry) || curSrc;
+        const isFreshHd = Boolean(freshEntry && freshEntry.hdDataUrl && freshEntry.hdDataUrl.length > 16000);
         global.SiteSend.openFullscreenPhotoModal({
           modalRoot,
-          src,
-          title: label || slotId,
-          gpsMeta: meta,
+          client,
+          items: [{
+            src: freshSrc,
+            title: label || slotId,
+            gpsMeta: meta,
+            _hdLoaded: isFreshHd,
+            loadHd: !isFreshHd ? () => client.ensurePhotoHd(scope, slotId) : null,
+            onHdLoaded: () => { if (onChanged) onChanged(); },
+          }],
           onDelete: () => deleteSinglePhotoWithUndo({ scope, slotId, targetMetaMap, label, onChanged }),
         });
       }
@@ -490,25 +532,11 @@
     if (prevImg) prevImg.onclick = openFs;
     if (fsBtn) fsBtn.onclick = openFs;
 
-    const hdBtn = modalRoot.querySelector('#m-hd');
-    if (hdBtn) {
-      hdBtn.onclick = async () => {
-        hdBtn.disabled = true;
-        hdBtn.textContent = 'Mengunduh HD...';
-        const hd = await client.downloadPhotoFromDrive(entry.driveId);
-        if (hd) {
-          entry.hdDataUrl = hd;
-          await client.saveUserWorkspaceToIdb();
-          openPhotoActionModal({ scope, slotId, aspect: targetAspect, label, projectTitle, targetMetaMap, allowGallery, onChanged });
-        } else {
-          showToast('Gagal mengunduh HD dari Google Drive.', 'err');
-        }
-      };
-    }
     const delBtn = modalRoot.querySelector('#m-del');
     if (delBtn) {
       delBtn.onclick = () => {
         if (!confirm(`Hapus foto "${label || slotId}"?`)) return;
+        closed = true;
         closeModal();
         deleteSinglePhotoWithUndo({ scope, slotId, targetMetaMap, label, onChanged });
       };
@@ -795,6 +823,7 @@
         client.requestNotificationPermission();
         state.view = client.isAdmin(loggedIn) ? 'admin' : 'dashboard';
         render();
+        kickBackgroundHdHydration();
         showToast(`Selamat datang, ${loggedIn.displayName || loggedIn.username}!`);
       } catch (e) {
         state.loginProgress = '';
@@ -846,14 +875,6 @@
     const rehMetrics = calcRehabMetrics(reh);
     const rehTodayPhotos = countPhotosInScope('rehab', `rehab_H${todayIdx + 1}_`);
     const syncProg = client.cloudSyncProgress || { active: false };
-
-    const tiles = [
-      allowRevit && { id: 'revit', label: 'Revitalisasi', icon: 'school', color: '#1565C0' },
-      allowRehab && { id: 'rehab', label: 'Rehabilitasi', icon: 'construction', color: '#00796B' },
-      allowCustom && { id: 'custom_new', label: 'Custom', icon: 'grid', color: '#EF6C00' },
-      allowDaily && { id: 'daily_doc', label: 'Dok. Harian', icon: 'camera', color: '#0F4C97' },
-      allowP050 && { id: 'p050100', label: '0% 50% 100%', icon: 'chart', color: '#D84315' },
-    ].filter(Boolean);
 
     rootEl.innerHTML = `
       <!-- Header Melengkung m-Laporan (persis Android m-BCA gradient) -->
@@ -938,18 +959,6 @@
                 </div>
               </div>` : ''}
           </div>` : ''}
-
-        <!-- Grid Cepat 3+2 Menu Laporan (Warna Aksen Android) -->
-        <div class="card stack" style="padding:12px">
-          <strong style="font-size:12px;color:var(--muted);letter-spacing:0.04em">PILIH MENU LAPORAN</strong>
-          <div class="quick-tile-grid">
-            ${tiles.map((t) => `
-              <button type="button" class="quick-tile" data-tile="${esc(t.id)}">
-                <div class="quick-tile-ico" style="background:${t.color}18;color:${t.color}">${ico(t.icon, 24)}</div>
-                <div class="quick-tile-lbl">${esc(t.label)}</div>
-              </button>`).join('')}
-          </div>
-        </div>
 
         <!-- Kartu Status Program Utama + Ekspor Langsung & Duplikat ke Custom -->
         <div class="program-grid">
@@ -1111,17 +1120,6 @@
     };
     rootEl.querySelectorAll('[data-open]').forEach((btn) => {
       btn.onclick = () => openMainModule(btn.getAttribute('data-open'));
-    });
-    rootEl.querySelectorAll('[data-tile]').forEach((btn) => {
-      btn.onclick = () => {
-        const id = btn.getAttribute('data-tile');
-        if (id === 'custom_new') {
-          const card = rootEl.querySelector('#dash-custom-card');
-          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          return;
-        }
-        openMainModule(id);
-      };
     });
 
     // Direct exports & Duplicate to Custom from Dashboard
@@ -2970,7 +2968,7 @@
 
     rootEl.innerHTML = `
       ${renderTopbar('Dokumentasi Harian', formatDisplayDateId(dd.tanggal), { backTo: 'dashboard', showSync: true, showHistory: true, resetScope: 'daily_doc', themeCls: 'theme-daily' })}
-      <div class="content" style="padding-bottom:84px">
+      <div class="content content-with-sticky">
         ${renderAdminReviewBannerHtml()}
 
         <div class="card hero-card theme-daily stack">
@@ -3153,7 +3151,7 @@
 
     rootEl.innerHTML = `
       ${renderTopbar('Dokumentasi 0% 50% 100%', formatDisplayDateId(p0.tanggal), { backTo: 'dashboard', showSync: true, showHistory: true, resetScope: 'p050100', themeCls: 'theme-p050' })}
-      <div class="content" style="padding-bottom:84px">
+      <div class="content content-with-sticky">
         ${renderAdminReviewBannerHtml()}
 
         <div class="card hero-card theme-p050 stack">
@@ -3689,11 +3687,68 @@
     }
   }
 
+  /** Persistent Bottom Navigation Bar untuk 4 Program Utama + Beranda (PRD G5) */
+  function renderBottomNavbar() {
+    if (!bottomNavRoot) return;
+    const shouldHide = !client.currentUser
+      || state.view === 'login'
+      || state.view === 'admin'
+      || Boolean(client.activeEditingSubmission);
+    if (shouldHide) {
+      bottomNavRoot.classList.add('hidden');
+      bottomNavRoot.innerHTML = '';
+      document.body.classList.remove('has-bottom-nav');
+      return;
+    }
+
+    const items = [
+      { id: 'dashboard', label: 'Beranda', title: 'Beranda', icon: 'home', accent: '#0F4C97', bg: 'rgba(15, 76, 151, 0.12)' },
+      client.isAllowed('revitalisasi') && { id: 'revit', label: 'Revitalisasi', title: 'Revitalisasi', icon: 'school', accent: '#1565C0', bg: 'rgba(21, 101, 192, 0.13)' },
+      client.isAllowed('rehabilitasi') && { id: 'rehab', label: 'Rehabilitasi', title: 'Rehabilitasi', icon: 'construction', accent: '#00796B', bg: 'rgba(0, 121, 107, 0.13)' },
+      client.isAllowed('0_50_100') && { id: 'p050100', label: '0 50 100%', title: 'Dokumentasi 0% 50% 100%', icon: 'chart', accent: '#D84315', bg: 'rgba(216, 67, 21, 0.12)' },
+      client.isAllowed('dok_harian') && { id: 'daily_doc', label: 'Kegiatan', title: 'Dokumentasi Kegiatan', icon: 'camera', accent: '#0F4C97', bg: 'rgba(15, 76, 151, 0.12)' },
+    ].filter(Boolean);
+
+    bottomNavRoot.innerHTML = items.map((it) => {
+      const isActive = !state.activeCustomId && state.view === it.id;
+      return `
+        <button type="button"
+          class="bottom-nav-btn ${isActive ? 'active' : ''}"
+          data-bnav="${esc(it.id)}"
+          title="${esc(it.title)}"
+          aria-label="${esc(it.title)}"
+          aria-current="${isActive ? 'page' : 'false'}"
+          style="--bnav-accent:${it.accent};--bnav-bg:${it.bg}">
+          <span class="bottom-nav-ico">${ico(it.icon, 20)}</span>
+          <span class="bottom-nav-lbl">${esc(it.label)}</span>
+        </button>`;
+    }).join('');
+
+    bottomNavRoot.classList.remove('hidden');
+    document.body.classList.add('has-bottom-nav');
+
+    bottomNavRoot.querySelectorAll('[data-bnav]').forEach((btn) => {
+      btn.onclick = () => {
+        const target = btn.getAttribute('data-bnav');
+        if (!target) return;
+        if (state.view === target && !state.activeCustomId) {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+        state.activeCustomId = null;
+        state.view = target;
+        render();
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      };
+    });
+  }
+
   function render() {
     if (!client.currentUser) {
       global.SiteAdmin && global.SiteAdmin.stopPolling && global.SiteAdmin.stopPolling();
       state.view = 'login';
       renderLoginView();
+      renderBottomNavbar();
       return;
     }
     if (state.view === 'admin') {
@@ -3714,15 +3769,17 @@
         },
         onToast: showToast,
       });
+      renderBottomNavbar();
       return;
     }
     global.SiteAdmin && global.SiteAdmin.stopPolling && global.SiteAdmin.stopPolling();
-    if (state.view === 'revit') return renderRevitalisasiView();
-    if (state.view === 'rehab') return renderRehabView();
-    if (state.view === 'daily_doc') return renderDailyDocView();
-    if (state.view === 'p050100') return renderP050100View();
-    if (state.view === 'custom') return renderCustomView();
-    return renderDashboardView();
+    if (state.view === 'revit') renderRevitalisasiView();
+    else if (state.view === 'rehab') renderRehabView();
+    else if (state.view === 'daily_doc') renderDailyDocView();
+    else if (state.view === 'p050100') renderP050100View();
+    else if (state.view === 'custom') renderCustomView();
+    else renderDashboardView();
+    renderBottomNavbar();
   }
 
   async function bootstrap() {
@@ -3747,7 +3804,7 @@
         if (!client.isAdmin(client.currentUser)) {
           client.checkActiveSessionNow().then((ok) => {
             if (ok && client.currentUser) {
-              client.syncFromCloud({ downloadMissingDrive: false }).then(() => render()).catch(() => {});
+              client.syncFromCloud({ downloadMissingDrive: false }).then(() => { render(); kickBackgroundHdHydration(); }).catch(() => { kickBackgroundHdHydration(); });
             }
           });
         }
@@ -3766,7 +3823,7 @@
         } else if (document.visibilityState === 'visible' && client.currentUser && !client.isAdmin(client.currentUser) && !client.activeEditingSubmission) {
           client.checkActiveSessionNow().then((ok) => {
             if (ok && client.currentUser) {
-              client.syncFromCloud({ downloadMissingDrive: false }).then(() => render()).catch(() => {});
+              client.syncFromCloud({ downloadMissingDrive: false }).then(() => { render(); kickBackgroundHdHydration(); }).catch(() => { kickBackgroundHdHydration(); });
             }
           });
         }
@@ -3780,7 +3837,7 @@
 
   const readyPromise = bootstrap();
   // Ekspor hook debug/test read-only untuk verifikasi otomatis
-  global.SiteApp = { client, state, render, showToast, ready: readyPromise };
+  global.SiteApp = { client, state, render, showToast, openPhotoActionModal, kickBackgroundHdHydration, ready: readyPromise };
 
   window.addEventListener('error', (ev) => {
     if (rootEl && rootEl.textContent.includes('Memuat SiteReport Pro')) {

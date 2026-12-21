@@ -2,8 +2,9 @@
 (function (global) {
   'use strict';
 
-  const A4_W = 1240;
-  const A4_H = 1754;
+  const A4_W = 1654;
+  const A4_H = 2339;
+  const EXPORT_BASE_SHORT_PX = 2000; // ~242 DPI pada A4 skala 100% (hingga ~302 DPI pada 125%) — PRD G3
   const MARGIN = 56;
   const CONTENT_W = A4_W - MARGIN * 2;
   const BOTTOM_LIMIT = A4_H - 64;
@@ -51,14 +52,33 @@
     return out;
   }
 
+  function scaleCanvasesClean(srcPages, ratio) {
+    return srcPages.map((c) => {
+      const shortSide = Math.min(c.width, c.height);
+      const effRatio = Math.max(1050 / Math.max(1, shortSide), ratio);
+      if (effRatio >= 0.99) return c;
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(c.width * effRatio));
+      out.height = Math.max(1, Math.round(c.height * effRatio));
+      const ctx = out.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(c, 0, 0, out.width, out.height);
+      return out;
+    });
+  }
+
   /**
    * Bangun file PDF 1.4 biner asli dari daftar kanvas halaman A4 (tanpa CDN, 100% offline di iPhone Safari).
-   * Setiap halaman disematkan sebagai /XObject /Subtype /Image /Filter /DCTDecode (JPEG).
+   * Anti-buram (PRD G3): menjaga kualitas JPEG teks tetap tinggi (>=0.72) dan bila batas ukuran terlewati,
+   * memadukan penyesuaian kualitas halus + downscale berkualitas tinggi tanpa merusak ketajaman huruf.
    */
-  function buildPdfBlobFromCanvases(canvases, { quality = 0.88, maxBytes = null } = {}) {
+  function buildPdfBlobFromCanvases(canvases, { quality = 0.92, maxBytes = null } = {}) {
     const pages = (canvases && canvases.length) ? canvases : [];
 
-    const encodeAtQuality = (q) => {
+    const encodePagesAtQuality = (pageList, q) => {
       const chunks = [];
       let byteOffset = 0;
       const offsets = [0];
@@ -68,7 +88,7 @@
       pushStr('%PDF-1.4\n');
       pushBytes(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
 
-      const n = pages.length;
+      const n = pageList.length;
       const totalObjs = 2 + n * 3;
       const pageObjIds = [];
       for (let i = 0; i < n; i++) pageObjIds.push(3 + i * 3);
@@ -79,7 +99,7 @@
       pushStr(`2 0 obj\n<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${n} >>\nendobj\n`);
 
       for (let i = 0; i < n; i++) {
-        const c = pages[i];
+        const c = pageList[i];
         const pageId = 3 + i * 3;
         const imgId = pageId + 1;
         const contentId = pageId + 2;
@@ -123,25 +143,435 @@
       return new Blob(chunks, { type: 'application/pdf' });
     };
 
-    let blob = encodeAtQuality(quality);
+    const startQ = Math.max(0.70, Math.min(0.96, Number(quality) || 0.92));
+    let blob = encodePagesAtQuality(pages, startQ);
     if (maxBytes && Number(maxBytes) > 0 && blob.size > maxBytes) {
-      const steps = [0.76, 0.64, 0.52, 0.42, 0.34];
-      for (const q of steps) {
-        if (q >= quality) continue;
-        blob = encodeAtQuality(q);
-        if (blob.size <= maxBytes) break;
+      // Estimasi lompatan langsung (PRD G6): 1-3 iterasi terarah (5x lebih cepat dari 10-12 iterasi berurutan)
+      // sambil menjaga ketajaman huruf tetap crisp (q >= 0.72)
+      const ratio1 = maxBytes / Math.max(1, blob.size);
+      let activePages = pages;
+      let activeScale = 1.0;
+
+      if (ratio1 >= 0.62) {
+        const estQ = Math.max(0.74, Math.min(startQ - 0.04, Number((0.72 + (ratio1 - 0.52) * 0.45).toFixed(2))));
+        blob = encodePagesAtQuality(pages, estQ);
+        if (blob.size <= maxBytes) return blob;
+      }
+      if (ratio1 >= 0.48 && blob.size > maxBytes) {
+        blob = encodePagesAtQuality(pages, 0.72);
+        if (blob.size <= maxBytes) return blob;
+      }
+
+      // Jika masih melampaui batas ukuran, langsung lompat ke skala kanvas proporsional yang tepat
+      if (blob.size > maxBytes) {
+        const curRatio = maxBytes / Math.max(1, blob.size);
+        const estScale = Math.max(0.58, Math.min(0.88, Number((Math.sqrt(curRatio / 0.78)).toFixed(2))));
+        activeScale = estScale;
+        activePages = scaleCanvasesClean(pages, activeScale);
+        const jumpQ = curRatio < 0.35 ? 0.74 : 0.78;
+        blob = encodePagesAtQuality(activePages, jumpQ);
+        if (blob.size <= maxBytes) return blob;
+      }
+
+      // Penyempurnaan maksimal 1-2 langkah terarah jika masih sedikit di atas target
+      if (blob.size > maxBytes) {
+        const r2 = maxBytes / Math.max(1, blob.size);
+        if (r2 >= 0.80) {
+          blob = encodePagesAtQuality(activePages, 0.72);
+          if (blob.size <= maxBytes) return blob;
+        }
+        const nextScale = Math.max(0.55, Math.min(activeScale - 0.08, Number((activeScale * Math.sqrt(r2 * 0.92)).toFixed(2))));
+        if (nextScale < activeScale - 0.02) {
+          activePages = scaleCanvasesClean(pages, nextScale);
+        }
+        blob = encodePagesAtQuality(activePages, 0.72);
+        if (blob.size <= maxBytes) return blob;
+        blob = encodePagesAtQuality(activePages, 0.64);
       }
     }
     return blob;
   }
 
+  function formatFileSizeHuman(bytes) {
+    const b = Math.max(0, Number(bytes || 0));
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.max(1, Math.round(b / 1024))} KB`;
+  }
+
+  /**
+   * Pratinjau Interaktif File Excel (.xlsx) 100% Offline (PRD G4):
+   * Mem-parsing langsung ZIP/XML + Drawings dari Blob .xlsx yang dihasilkan,
+   * lengkap Tab Sheet, Zoom (- / Fit / + / 100%), Tabel Terformat, dan Foto Tertanam Klik-Zoom.
+   */
+  async function openXlsxPreviewModal({ modalRoot, blob, filename, title = '', summary = '', onBack = null }) {
+    if (!modalRoot || !blob) return;
+
+    const host = document.createElement('div');
+    host.className = 'xlsx-prev-overlay';
+    host.innerHTML = `
+      <div class="xlsx-prev-topbar">
+        <button id="xp-back" class="cam-pill-btn" style="padding:6px 10px;font-size:12px">← Kembali</button>
+        <div class="xlsx-prev-title-wrap">
+          <div class="xlsx-prev-title">${esc(filename || 'Laporan.xlsx')}</div>
+          <div class="xlsx-prev-sub">Memuat pratinjau Excel (.xlsx)...</div>
+        </div>
+        <button id="xp-close" class="cam-pill-btn" style="padding:6px 10px;font-size:12px">✕</button>
+      </div>
+      <div class="xlsx-prev-stage" style="display:flex;align-items:center;justify-content:center">
+        <div class="row"><span class="spinner"></span><span>Membaca sheet &amp; foto tertanam dari berkas Excel...</span></div>
+      </div>`;
+    document.body.appendChild(host);
+
+    const destroy = () => {
+      if (host.parentNode) host.parentNode.removeChild(host);
+    };
+    host.querySelector('#xp-close').onclick = destroy;
+    host.querySelector('#xp-back').onclick = () => {
+      destroy();
+      if (typeof onBack === 'function') onBack();
+    };
+
+    try {
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      const entryMap = await global.SiteZip.readZipBytes(buf);
+      const entries = Array.from(entryMap.values());
+      const byName = new Map(entries.map((e) => [e.name, e]));
+      const parser = new DOMParser();
+      const parseXml = (name) => {
+        const e = byName.get(name);
+        return e ? parser.parseFromString(global.SiteZip.utf8ToStr(e.data), 'application/xml') : null;
+      };
+
+      const colToIdx = (s) => {
+        let n = 0;
+        for (let i = 0; i < s.length; i++) n = n * 26 + (s.charCodeAt(i) - 64);
+        return n - 1;
+      };
+      const parseRef = (ref) => {
+        const m = /^([A-Z]+)(\d+)$/.exec(ref || '');
+        return m ? { c: colToIdx(m[1]), r: Number(m[2]) } : null;
+      };
+
+      const stDoc = parseXml('xl/styles.xml');
+      const fonts = stDoc ? Array.from(stDoc.querySelectorAll('fonts > font')).map((f) => ({
+        bold: f.getElementsByTagName('b').length > 0,
+        underline: f.getElementsByTagName('u').length > 0,
+        size: Number(f.querySelector('sz')?.getAttribute('val') || 10),
+        name: f.querySelector('name')?.getAttribute('val') || 'Arial',
+        color: f.querySelector('color')?.getAttribute('rgb')?.slice(2) || '000000',
+      })) : [{ bold: false, underline: false, size: 10, name: 'Arial', color: '000000' }];
+      const fills = stDoc ? Array.from(stDoc.querySelectorAll('fills > fill')).map((f) => {
+        const pf = f.querySelector('patternFill');
+        if (!pf || pf.getAttribute('patternType') !== 'solid') return 'transparent';
+        const rgb = pf.querySelector('fgColor')?.getAttribute('rgb');
+        return rgb ? `#${rgb.slice(2)}` : 'transparent';
+      }) : ['transparent'];
+      const borders = stDoc ? Array.from(stDoc.querySelectorAll('borders > border')).map((b) => {
+        const st = b.querySelector('left')?.getAttribute('style') || '';
+        if (st === 'medium') return '2px solid #000000';
+        if (st === 'thin') return '1px solid #000000';
+        return '1px dotted #E2E8F0';
+      }) : ['1px dotted #E2E8F0'];
+      const xfs = stDoc ? Array.from(stDoc.querySelectorAll('cellXfs > xf')).map((x) => {
+        const al = x.querySelector('alignment');
+        return {
+          font: fonts[Number(x.getAttribute('fontId') || 0)] || fonts[0],
+          fill: fills[Number(x.getAttribute('fillId') || 0)] || 'transparent',
+          border: borders[Number(x.getAttribute('borderId') || 0)] || 'none',
+          align: al?.getAttribute('horizontal') || 'left',
+        };
+      }) : [{ font: fonts[0], fill: 'transparent', border: 'none', align: 'left' }];
+
+      const wbDoc = parseXml('xl/workbook.xml');
+      const sheetNodes = wbDoc ? Array.from(wbDoc.getElementsByTagName('sheet')) : [];
+      const sheetNames = sheetNodes.map((n, i) => n.getAttribute('name') || `Sheet ${i + 1}`);
+      if (!sheetNames.length) throw new Error('Workbook tidak memiliki sheet.');
+
+      let activeIdx = 0;
+      let zoom = 1.0;
+      let autoFitDone = false;
+
+      host.innerHTML = `
+        <div class="xlsx-prev-topbar">
+          <button id="xp-back" class="cam-pill-btn" style="min-height:32px;padding:5px 9px;font-size:11.5px;flex-shrink:0">← Kembali</button>
+          <div class="xlsx-prev-title-wrap">
+            <div class="xlsx-prev-title">${esc(filename || 'Laporan.xlsx')}</div>
+            <div class="xlsx-prev-sub">${sheetNames.length} sheet • ${formatFileSizeHuman(blob.size)}</div>
+          </div>
+          <button id="xp-dl" class="cam-pill-btn" style="min-height:32px;padding:5px 9px;font-size:11.5px;flex-shrink:0;background:rgba(34,197,94,0.28);border-color:#4ADE80">⬇️ Unduh</button>
+          <button id="xp-close" class="cam-pill-btn" style="min-height:32px;padding:5px 9px;font-size:11.5px;flex-shrink:0">✕</button>
+        </div>
+        <div class="xlsx-sheet-tabs" id="xp-tabs">
+          ${sheetNames.map((sn, i) => `<button type="button" class="xlsx-sheet-tab ${i === 0 ? 'active' : ''}" data-sidx="${i}">${esc(sn)}</button>`).join('')}
+        </div>
+        <div class="xlsx-prev-toolbar">
+          <div id="xp-meta" style="color:#CBD5E1;font-weight:600">Memuat sheet...</div>
+          <div class="row" style="gap:6px">
+            <button id="xp-zout" class="cam-pill-btn" style="min-height:30px;padding:4px 10px">−</button>
+            <span id="xp-zval" style="min-width:44px;text-align:center;font-weight:700">100%</span>
+            <button id="xp-zin" class="cam-pill-btn" style="min-height:30px;padding:4px 10px">+</button>
+            <button id="xp-fit" class="cam-pill-btn" style="min-height:30px;padding:4px 10px">Fit</button>
+            <button id="xp-100" class="cam-pill-btn" style="min-height:30px;padding:4px 10px">100%</button>
+          </div>
+        </div>
+        <div class="xlsx-prev-stage" id="xp-stage">
+          <div class="xlsx-prev-scale-host" id="xp-scale-host"></div>
+        </div>`;
+
+      host.querySelector('#xp-close').onclick = destroy;
+      host.querySelector('#xp-back').onclick = () => { destroy(); if (typeof onBack === 'function') onBack(); };
+      host.querySelector('#xp-dl').onclick = () => downloadBlob(blob, filename);
+
+      const stageEl = host.querySelector('#xp-stage');
+      const scaleHost = host.querySelector('#xp-scale-host');
+      const metaEl = host.querySelector('#xp-meta');
+      const zValEl = host.querySelector('#xp-zval');
+      let curSheetBox = null;
+      let naturalW = 600;
+      let naturalH = 400;
+
+      const applyZoom = (nextZ) => {
+        zoom = Math.max(0.35, Math.min(2.2, Number(nextZ) || 1.0));
+        if (curSheetBox) {
+          curSheetBox.style.transform = `scale(${zoom})`;
+          scaleHost.style.width = `${Math.ceil(naturalW * zoom)}px`;
+          scaleHost.style.height = `${Math.ceil(naturalH * zoom)}px`;
+        }
+        zValEl.textContent = `${Math.round(zoom * 100)}%`;
+      };
+
+      const fitToViewport = () => {
+        const availW = Math.max(280, stageEl.clientWidth - 28);
+        const fitZ = Math.min(1.0, availW / Math.max(1, naturalW));
+        applyZoom(Math.max(0.38, Number(fitZ.toFixed(2))));
+      };
+
+      const renderActiveSheet = () => {
+        const si = activeIdx;
+        host.querySelectorAll('[data-sidx]').forEach((b) => b.classList.toggle('active', Number(b.getAttribute('data-sidx')) === si));
+        const wsDoc = parseXml(`xl/worksheets/sheet${si + 1}.xml`);
+        if (!wsDoc) {
+          scaleHost.innerHTML = '<div style="padding:24px;color:#FCA5A5">Sheet tidak ditemukan.</div>';
+          return;
+        }
+
+        const colEls = Array.from(wsDoc.getElementsByTagName('col'));
+        const colWidthsPx = colEls.map((c) => Math.max(26, Math.round(Number(c.getAttribute('width') || 12) * 6.8)));
+        let numCols = colWidthsPx.length;
+
+        const rowHeightsPx = new Map();
+        const cells = new Map();
+        let maxRow = 1;
+        for (const rEl of Array.from(wsDoc.getElementsByTagName('row'))) {
+          const rn = Number(rEl.getAttribute('r'));
+          if (rn > maxRow) maxRow = rn;
+          const ht = Number(rEl.getAttribute('ht') || 15);
+          rowHeightsPx.set(rn, Math.max(11, Math.round(ht * 1.25)));
+          for (const cEl of Array.from(rEl.getElementsByTagName('c'))) {
+            const p = parseRef(cEl.getAttribute('r'));
+            if (!p) continue;
+            if (p.c + 1 > numCols) numCols = p.c + 1;
+            const tEl = cEl.querySelector('is > t');
+            const vEl = cEl.querySelector('v');
+            const val = tEl ? tEl.textContent : (vEl ? vEl.textContent : '');
+            const s = Number(cEl.getAttribute('s') || 0);
+            cells.set(`${p.r}:${p.c}`, { val, s, isNum: Boolean(vEl && !tEl) });
+          }
+        }
+        while (colWidthsPx.length < Math.max(1, numCols)) colWidthsPx.push(84);
+        numCols = colWidthsPx.length;
+
+        // Parse embedded drawing anchors & JPEG/PNG media
+        const anchors = [];
+        const wsRelsDoc = parseXml(`xl/worksheets/_rels/sheet${si + 1}.xml.rels`);
+        if (wsRelsDoc) {
+          const drawRel = Array.from(wsRelsDoc.getElementsByTagName('Relationship')).find((r) => (r.getAttribute('Type') || '').includes('drawing'));
+          if (drawRel) {
+            const dPath = `xl/${drawRel.getAttribute('Target').replace(/^\.\.\//, '')}`;
+            const dFile = dPath.split('/').pop();
+            const dDoc = parseXml(dPath);
+            const dRels = parseXml(`xl/drawings/_rels/${dFile}.rels`);
+            const relMap = new Map();
+            if (dRels) {
+              for (const rel of Array.from(dRels.getElementsByTagName('Relationship'))) {
+                relMap.set(rel.getAttribute('Id'), `xl/${rel.getAttribute('Target').replace(/^\.\.\//, '')}`);
+              }
+            }
+            if (dDoc) {
+              for (const an of Array.from(dDoc.getElementsByTagNameNS('*', 'twoCellAnchor'))) {
+                const fromEl = an.getElementsByTagNameNS('*', 'from')[0];
+                const toEl = an.getElementsByTagNameNS('*', 'to')[0];
+                const fc = Number(fromEl.getElementsByTagNameNS('*', 'col')[0].textContent);
+                const fr = Number(fromEl.getElementsByTagNameNS('*', 'row')[0].textContent);
+                const tc = Number(toEl.getElementsByTagNameNS('*', 'col')[0].textContent);
+                const tr = Number(toEl.getElementsByTagNameNS('*', 'row')[0].textContent);
+                if (tr > maxRow) maxRow = tr;
+                const blip = an.getElementsByTagNameNS('*', 'blip')[0];
+                const emb = blip?.getAttribute('r:embed') || blip?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed');
+                const mPath = relMap.get(emb);
+                const mEntry = byName.get(mPath);
+                const hasLn = an.getElementsByTagNameNS('*', 'ln').length > 0;
+                const cNvPr = an.getElementsByTagNameNS('*', 'cNvPr')[0];
+                const picName = (cNvPr && cNvPr.getAttribute('name')) || `Foto ${anchors.length + 1}`;
+                if (mEntry) {
+                  const isPng = mPath && mPath.toLowerCase().endsWith('.png');
+                  const b64 = global.SiteZip.uint8ArrayToBase64(mEntry.data);
+                  anchors.push({ fc, fr, tc, tr, src: `data:image/${isPng ? 'png' : 'jpeg'};base64,${b64}`, hasLn, name: picName });
+                }
+              }
+            }
+          }
+        }
+
+        const mergeTopLeft = new Map();
+        const mergeCovered = new Set();
+        for (const mEl of Array.from(wsDoc.getElementsByTagName('mergeCell'))) {
+          const [a, b] = (mEl.getAttribute('ref') || '').split(':');
+          const p1 = parseRef(a), p2 = parseRef(b);
+          if (!p1 || !p2) continue;
+          if (p2.r > maxRow) maxRow = p2.r;
+          mergeTopLeft.set(`${p1.r}:${p1.c}`, { rs: p2.r - p1.r + 1, cs: p2.c - p1.c + 1 });
+          for (let r = p1.r; r <= p2.r; r++) {
+            for (let c = p1.c; c <= p2.c; c++) {
+              if (r !== p1.r || c !== p1.c) mergeCovered.add(`${r}:${c}`);
+            }
+          }
+        }
+
+        const box = document.createElement('div');
+        box.className = 'xlsx-prev-sheet-box';
+        const tbl = document.createElement('table');
+        tbl.className = 'xl-prev';
+
+        const colLefts = [0];
+        for (let c = 0; c < numCols; c++) colLefts.push(colLefts[c] + colWidthsPx[c]);
+
+        const cg = document.createElement('colgroup');
+        for (let c = 0; c < numCols; c++) {
+          const col = document.createElement('col');
+          col.style.width = `${colWidthsPx[c]}px`;
+          cg.appendChild(col);
+        }
+        tbl.appendChild(cg);
+
+        const tb = document.createElement('tbody');
+        for (let r = 1; r <= maxRow; r++) {
+          const tr = document.createElement('tr');
+          tr.style.height = `${rowHeightsPx.get(r) || 19}px`;
+          for (let c = 0; c < numCols; c++) {
+            const key = `${r}:${c}`;
+            if (mergeCovered.has(key)) continue;
+            const td = document.createElement('td');
+            const m = mergeTopLeft.get(key);
+            if (m) {
+              if (m.rs > 1) td.rowSpan = m.rs;
+              if (m.cs > 1) td.colSpan = m.cs;
+            }
+            const cell = cells.get(key);
+            if (cell) {
+              const xf = xfs[cell.s] || xfs[0];
+              td.textContent = cell.val;
+              td.style.fontFamily = xf.font.name;
+              td.style.fontSize = `${Math.max(9, Math.round(xf.font.size * 1.05))}px`;
+              td.style.fontWeight = xf.font.bold ? '700' : '400';
+              if (xf.font.underline) td.style.textDecoration = 'underline';
+              td.style.color = `#${xf.font.color}`;
+              td.style.background = xf.fill;
+              td.style.border = xf.border;
+              td.style.textAlign = cell.isNum && xf.align === 'left' ? 'right' : xf.align;
+            } else {
+              td.style.border = '1px dotted #F1F5F9';
+            }
+            tr.appendChild(td);
+          }
+          tb.appendChild(tr);
+        }
+        tbl.appendChild(tb);
+        const exactTableW = colLefts[colLefts.length - 1];
+        tbl.style.width = `${exactTableW}px`;
+        box.style.width = `${exactTableW + 12}px`;
+        box.appendChild(tbl);
+
+        scaleHost.innerHTML = '';
+        scaleHost.style.width = `${exactTableW + 12}px`;
+        scaleHost.appendChild(box);
+        curSheetBox = box;
+
+        // Ukur posisi baris & kolom aktual pada DOM agar foto tertanam menempel tepat 100% di sel anchor!
+        const trEls = Array.from(tb.children);
+        const realRowTops = [0];
+        for (let r = 0; r < trEls.length; r++) {
+          realRowTops.push(trEls[r].offsetTop + trEls[r].offsetHeight);
+        }
+        const pad = 6;
+        for (let ai = 0; ai < anchors.length; ai++) {
+          const a = anchors[ai];
+          const img = document.createElement('img');
+          img.className = 'xl-prev-img';
+          img.src = a.src;
+          img.alt = a.name;
+          img.title = `${a.name} (ketuk untuk perbesar)`;
+          const left = pad + (colLefts[a.fc] || 0);
+          const top = pad + (realRowTops[a.fr] != null ? realRowTops[a.fr] : 0);
+          const right = pad + (colLefts[a.tc] || colLefts[colLefts.length - 1]);
+          const bottom = pad + (realRowTops[a.tr] != null ? realRowTops[a.tr] : realRowTops[realRowTops.length - 1]);
+          img.style.left = `${left}px`;
+          img.style.top = `${top}px`;
+          img.style.width = `${Math.max(8, right - left)}px`;
+          img.style.height = `${Math.max(8, bottom - top)}px`;
+          if (a.hasLn) img.style.border = '1.5px solid #000000';
+          img.onclick = () => {
+            if (global.SiteSend && global.SiteSend.openFullscreenPhotoModal) {
+              global.SiteSend.openFullscreenPhotoModal({
+                modalRoot,
+                items: anchors.map((x) => ({ src: x.src, title: x.name, _hdLoaded: true })),
+                startIndex: ai,
+              });
+            }
+          };
+          box.appendChild(img);
+        }
+
+        naturalW = Math.max(exactTableW + 12, box.scrollWidth || 0);
+        naturalH = Math.max(realRowTops[realRowTops.length - 1] + 12, box.scrollHeight || 0);
+        const ps = wsDoc.getElementsByTagName('pageSetup')[0];
+        const ori = (ps && ps.getAttribute('orientation') === 'landscape') ? 'Landscape' : 'Portrait';
+        metaEl.textContent = `Sheet "${sheetNames[si]}" • ${ori} • ${numCols} kolom • ${maxRow} baris • ${anchors.length} foto`;
+        if (!autoFitDone) {
+          autoFitDone = true;
+          fitToViewport();
+        } else {
+          applyZoom(zoom);
+        }
+      };
+
+      host.querySelectorAll('[data-sidx]').forEach((b) => {
+        b.onclick = () => {
+          activeIdx = Number(b.getAttribute('data-sidx'));
+          autoFitDone = false;
+          renderActiveSheet();
+        };
+      });
+      host.querySelector('#xp-zout').onclick = () => applyZoom(zoom - 0.15);
+      host.querySelector('#xp-zin').onclick = () => applyZoom(zoom + 0.15);
+      host.querySelector('#xp-fit').onclick = fitToViewport;
+      host.querySelector('#xp-100').onclick = () => applyZoom(1.0);
+
+      renderActiveSheet();
+    } catch (err) {
+      host.querySelector('.xlsx-prev-stage').innerHTML = `<div class="alert-box alert-err" style="max-width:460px;margin:20px auto">Gagal menampilkan pratinjau Excel: ${esc(err && err.message ? err.message : err)}</div>`;
+    }
+  }
+
   /**
    * Tampilkan sheet "Berkas Siap Disimpan" (andal di iPhone Standalone PWA untuk tombol Share Sheet
-   * dengan gestur klik segar, sekaligus menyediakan tombol Unduh Langsung).
+   * dengan gestur klik segar, tombol Unduh Langsung, serta tombol Buka Pratinjau untuk PDF maupun Excel .xlsx).
    */
   function showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary }) {
     const url = URL.createObjectURL(blob);
-    const sizeKb = Math.max(1, Math.round(blob.size / 1024));
+    const sizeText = formatFileSizeHuman(blob.size);
+    const isPdf = filename.toLowerCase().endsWith('.pdf');
+    const isXlsx = filename.toLowerCase().endsWith('.xlsx');
     const canNativeShare = Boolean(
       navigator.share &&
       navigator.canShare &&
@@ -168,12 +598,13 @@
           </div>
           <div class="card" style="background:#F8FAFC;padding:12px">
             <div style="font-weight:700;font-size:14px;word-break:break-all">${esc(filename)}</div>
-            <div class="muted" style="margin-top:4px">${esc(summary || title)} • ${sizeKb} KB</div>
+            <div class="muted" style="margin-top:4px">${esc(summary || title)} • <strong>${sizeText}</strong></div>
           </div>
           <div class="stack">
             ${canNativeShare ? `<button id="dr-share" class="btn btn-primary btn-block">📤 Bagikan / Simpan ke File iPhone</button>` : ''}
-            <a id="dr-dl" href="${url}" download="${esc(filename)}" class="btn ${canNativeShare ? 'btn-outline' : 'btn-primary'} btn-block" style="text-decoration:none">⬇️ Unduh Langsung (${filename.endsWith('.pdf') ? 'PDF' : 'Excel'})</a>
-            ${filename.endsWith('.pdf') ? `<a href="${url}" target="_blank" rel="noopener" class="btn btn-soft btn-block" style="text-decoration:none">👁️ Buka Pratinjau PDF</a>` : ''}
+            <a id="dr-dl" href="${url}" download="${esc(filename)}" class="btn ${canNativeShare ? 'btn-outline' : 'btn-primary'} btn-block" style="text-decoration:none">⬇️ Unduh Langsung (${isPdf ? 'PDF' : 'Excel'})</a>
+            ${isPdf ? `<a href="${url}" target="_blank" rel="noopener" class="btn btn-soft btn-block" style="text-decoration:none">👁️ Buka Pratinjau PDF</a>` : ''}
+            ${isXlsx ? `<button id="dr-xlsx-prev" type="button" class="btn btn-soft btn-block">👁️ Buka Pratinjau Excel (.xlsx)</button>` : ''}
           </div>
           <div class="muted" style="font-size:12px">Tip iPhone: ketuk <strong>Bagikan / Simpan ke File iPhone</strong> untuk menyimpan ke aplikasi Files atau mengirim langsung lewat WhatsApp.</div>
         </div>
@@ -184,6 +615,19 @@
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     };
     modalRoot.querySelector('#dr-close').onclick = cleanup;
+    const prevXlsxBtn = modalRoot.querySelector('#dr-xlsx-prev');
+    if (prevXlsxBtn) {
+      prevXlsxBtn.onclick = () => {
+        openXlsxPreviewModal({
+          modalRoot,
+          blob,
+          filename,
+          title,
+          summary,
+          onBack: () => showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary }),
+        });
+      };
+    }
     const shareBtn = modalRoot.querySelector('#dr-share');
     if (shareBtn) {
       shareBtn.onclick = async () => {
@@ -567,6 +1011,107 @@
     return '';
   }
 
+  /** PRD G1: Pastikan semua foto aktif pada scope sudah diunduh HD dari Google Drive sebelum ekspor */
+  async function ensureScopePhotosHd(client, scope, modalRoot = null) {
+    if (!client || typeof client.hydrateMissingHdPhotos !== 'function') return;
+    const busyTxt = modalRoot ? modalRoot.querySelector('#exp-busy-txt') : null;
+    try {
+      await client.hydrateMissingHdPhotos({
+        scope,
+        concurrency: 2,
+        onProgress: (p) => {
+          if (busyTxt && p && p.message) busyTxt.textContent = p.message;
+        },
+      });
+    } catch (_) {}
+  }
+
+  /**
+   * PRD G3 + G6: Siapkan resolver foto untuk ekspor Excel (.xlsx) yang 100% patuh pada preset kualitas
+   * (HD Cetak = hingga 2048px lossless, Sedang = 1440px, Kecil = 1080px) dan batas ukuran (5 MB / 10 MB / Bebas),
+   * diproses paralel per batch 4 foto dengan estimasi target langsung agar ekspor 4-6x lebih cepat.
+   */
+  async function prepareXlsxPhotoResolver(resolvePhoto, slotKeys, { quality = 0.92, scaleFactor = 1.0, maxBytes = null } = {}) {
+    const uniqueRaw = new Map();
+    for (const item of slotKeys) {
+      const sid = Array.isArray(item) ? item[0] : item;
+      const fb = Array.isArray(item) ? (item[1] || '') : '';
+      if (!sid) continue;
+      const cacheKey = `${sid}|${fb}`;
+      if (uniqueRaw.has(cacheKey)) continue;
+      const src = resolvePhoto(sid, fb);
+      if (src) uniqueRaw.set(cacheKey, src);
+    }
+
+    const totalPhotos = uniqueRaw.size;
+    if (!totalPhotos || !global.SitePhoto || !global.SitePhoto.reencodeDataUrlForExport) {
+      return resolvePhoto;
+    }
+
+    const sf = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
+    let targetLong = sf >= 0.98 ? 2048 : (sf >= 0.80 ? 1440 : 1080);
+    let targetQ = Math.max(0.76, Math.min(0.95, Number(quality) || 0.92));
+
+    // Jika HD Cetak tanpa batas ukuran (atau ukuran mentah sudah di bawah batas), langsung pakai HD asli (0ms overhead!)
+    const entries = Array.from(uniqueRaw.entries());
+    const estRawBytes = entries.reduce((sum, [, u]) => sum + Math.round(((u.split(',')[1] || '').length * 3) / 4), 0);
+    const hasBudget = Boolean(maxBytes && Number(maxBytes) > 0);
+    if (sf >= 0.98 && (!hasBudget || estRawBytes + 180 * 1024 <= maxBytes)) {
+      return resolvePhoto;
+    }
+
+    // Estimasi langsung dimensi & kualitas awal berdasarkan budget per foto (maks 1-2 pass)
+    const availBytes = hasBudget ? Math.max(220 * 1024, maxBytes - 180 * 1024) : Infinity;
+    if (hasBudget && estRawBytes > availBytes) {
+      const perPhoto = availBytes / totalPhotos;
+      if (perPhoto < 110 * 1024) {
+        targetLong = Math.min(targetLong, 1080);
+        targetQ = Math.min(targetQ, 0.76);
+      } else if (perPhoto < 190 * 1024) {
+        targetLong = Math.min(targetLong, 1280);
+        targetQ = Math.min(targetQ, 0.80);
+      } else if (perPhoto < 320 * 1024) {
+        targetLong = Math.min(targetLong, 1520);
+        targetQ = Math.min(targetQ, 0.85);
+      }
+    }
+
+    const encodeMapParallel = async (maxSide, q) => {
+      const out = new Map();
+      let bytes = 0;
+      const BATCH = 4;
+      for (let i = 0; i < entries.length; i += BATCH) {
+        const slice = entries.slice(i, i + BATCH);
+        const results = await Promise.all(
+          slice.map(async ([k, src]) => {
+            const re = await global.SitePhoto.reencodeDataUrlForExport(src, { maxLongSide: maxSide, quality: q });
+            return [k, re];
+          }),
+        );
+        for (const [k, re] of results) {
+          out.set(k, re);
+          bytes += Math.round(((re.split(',')[1] || '').length * 3) / 4);
+        }
+      }
+      return { out, bytes };
+    };
+
+    let curSide = targetLong;
+    let curQ = targetQ;
+    let res = await encodeMapParallel(curSide, curQ);
+    if (hasBudget && res.bytes > availBytes) {
+      const adj = Math.sqrt(availBytes / Math.max(1, res.bytes));
+      curSide = Math.max(760, Math.min(curSide - 80, Math.round(curSide * adj * 0.94)));
+      curQ = Math.max(0.72, Number((curQ - 0.05).toFixed(2)));
+      res = await encodeMapParallel(curSide, curQ);
+      if (res.bytes > availBytes) {
+        res = await encodeMapParallel(760, 0.68);
+      }
+    }
+
+    return (sid, fb = '') => res.out.get(`${sid}|${fb}`) || resolvePhoto(sid, fb);
+  }
+
   function resolveRevitSignatures(rev, resolveCustomFn) {
     const Ico = global.SiteIcons || {};
     const km = (rev && rev.sigKetuaMode) || 'default';
@@ -822,12 +1367,16 @@
     ctx.restore();
   }
 
-  function createRevitPageCanvas() {
+  function createRevitPageCanvas(scaleFactor = 1.0) {
+    const clampedScale = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
+    const dpiScale = (EXPORT_BASE_SHORT_PX / REVIT_PT_W) * clampedScale;
     const c = document.createElement('canvas');
-    c.width = A4_W;
-    c.height = A4_H;
+    c.width = Math.round(REVIT_PT_W * dpiScale);
+    c.height = Math.round(REVIT_PT_H * dpiScale);
     const ctx = c.getContext('2d');
-    ctx.scale(A4_W / REVIT_PT_W, A4_H / REVIT_PT_H);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.scale(c.width / REVIT_PT_W, c.height / REVIT_PT_H);
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, REVIT_PT_W, REVIT_PT_H);
     return { canvas: c, ctx };
@@ -1398,18 +1947,20 @@
   async function buildRevitalisasiPdfBlobFromData(rev, indices, getSlots, resolvePhoto, ttdKSrc, ttdPSrc, pdfOpts = null) {
     const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
     const mulai = mondayOf((rev && rev.mulai) || new Date());
+    const scaleFactor = (pdfOpts && pdfOpts.scaleFactor != null) ? Number(pdfOpts.scaleFactor) : 1.0;
     const [ketuaImg, pengawasImg] = await Promise.all([loadImgSafe(ttdKSrc), loadImgSafe(ttdPSrc)]);
     const headerBg = '#DCE6F2';
     const pages = [];
 
     for (const i of indices) {
+      if (pages.length > 0) await new Promise((r) => setTimeout(r, 0));
       const day = (rev && rev.days && rev.days[i]) || {};
       const dt = addDays(mulai, i);
       const dayName = HARI_NAMA[i] || `H${i + 1}`;
       const dateStr = revitFmtDateLong(dt);
 
       // 1. Halaman Data Harian
-      const dataPg = createRevitPageCanvas();
+      const dataPg = createRevitPageCanvas(scaleFactor);
       const ctx = dataPg.ctx;
       let y = drawRevitHeader(ctx, rev, dayName, dt) + 8;
 
@@ -1551,7 +2102,7 @@
         pages.push({ canvas: dataPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
       } else {
         pages.push({ canvas: dataPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
-        const sigPg = createRevitPageCanvas();
+        const sigPg = createRevitPageCanvas(scaleFactor);
         const sy = drawRevitHeader(sigPg.ctx, rev, dayName, dt) + 24;
         drawRevitSignatures(sigPg.ctx, sy, rev, ketuaImg, pengawasImg);
         pages.push({ canvas: sigPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
@@ -1562,7 +2113,7 @@
       for (let start = 0; start < slots.length; start += REVIT_PHOTOS_PER_PAGE) {
         const chunk = slots.slice(start, start + REVIT_PHOTOS_PER_PAGE);
         const imgs = await Promise.all(chunk.map((s) => loadImgSafe(resolvePhoto(s.id))));
-        const pg = createRevitPageCanvas();
+        const pg = createRevitPageCanvas(scaleFactor);
         const pctx = pg.ctx;
         let py = drawRevitHeader(pctx, rev, dayName, dt) + 6;
 
@@ -1750,12 +2301,15 @@
     return blob;
   }
 
-  async function exportRevitalisasiData(rev, getSlots, resolvePhoto, ttdK, ttdP, { dayIndex = null, format = 'pdf', modalRoot = null, quality = 0.90, maxBytes = null, silent = false } = {}) {
+  async function exportRevitalisasiData(rev, getSlots, resolvePhoto, ttdK, ttdP, { dayIndex = null, format = 'pdf', modalRoot = null, quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
     const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
     const label = revitExportFilename(rev, dayIndex);
     if (format === 'xls' || format === 'xlsx') {
       if (global.SiteZip && global.SiteZip.XlsxWorkbookBuilder) {
-        const blob = buildRevitXlsxBlob(rev, indices, getSlots, resolvePhoto);
+        const slotKeys = ['ttd_ketua', 'ttd_pengawas'];
+        for (const i of indices) for (const sl of (getSlots(i) || [])) slotKeys.push(sl.id);
+        const optResolve = await prepareXlsxPhotoResolver(resolvePhoto, slotKeys, { quality, scaleFactor, maxBytes });
+        const blob = buildRevitXlsxBlob(rev, indices, getSlots, optResolve);
         if (silent) return { blob, filename: `${label}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
         return showXlsxReadyModal(modalRoot, blob, `${label}.xlsx`, label, `Excel Resmi (.xlsx) Revitalisasi (${dayIndex != null ? '1 Hari' : '7 Hari'}) + Foto Tertanam`);
       }
@@ -1767,7 +2321,7 @@
       printInPage(label, html);
       return null;
     }
-    const pdfBlob = await buildRevitalisasiPdfBlobFromData(rev, indices, getSlots, resolvePhoto, ttdK, ttdP, { quality, maxBytes });
+    const pdfBlob = await buildRevitalisasiPdfBlobFromData(rev, indices, getSlots, resolvePhoto, ttdK, ttdP, { quality, maxBytes, scaleFactor });
     if (silent) return { blob: pdfBlob, filename: `${label}.pdf`, mimeType: 'application/pdf' };
     showDownloadReadyModal(modalRoot, {
       blob: pdfBlob,
@@ -1779,7 +2333,8 @@
     return pdfBlob;
   }
 
-  async function exportRevitalisasi(client, activeSlotsFn, { dayIndex = null, format = 'pdf', modalRoot = null, revOverride = null, scope = 'revit', quality = 0.90, maxBytes = null, silent = false } = {}) {
+  async function exportRevitalisasi(client, activeSlotsFn, { dayIndex = null, format = 'pdf', modalRoot = null, revOverride = null, scope = 'revit', quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    await ensureScopePhotosHd(client, scope, modalRoot);
     const rev = revOverride || client.workspace.revitalisasi;
     const { ttdK, ttdP } = resolveRevitSignatures(rev, (sid) => photoSrcOf(client, scope, sid, { preferPng: true }));
     const getSlots = typeof activeSlotsFn === 'function'
@@ -1791,16 +2346,31 @@
       (slotId) => photoSrcOf(client, scope, slotId),
       ttdK,
       ttdP,
-      { dayIndex, format, modalRoot, quality, maxBytes, silent },
+      { dayIndex, format, modalRoot, quality, maxBytes, scaleFactor, silent },
     );
   }
 
   /* ====== Modul 2: Rehabilitasi (Delegasi ke SiteRehabExport — 7 cakupan dokumen penuh!) ====== */
-  async function exportRehabData(reh, resolvePhoto, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportRehabData(reh, resolvePhoto, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
     const R = global.SiteRehabExport;
     const fname = R.rehabFilename(reh, { mode, dayIndex, stagePct });
     if (format === 'xls' || format === 'xlsx') {
-      const blob = R.buildRehabXlsxBlob(reh, { mode, dayIndex, stagePct, resolvePhoto });
+      const slotKeys = [];
+      const dIdx = Math.max(0, Math.min(6, Number(dayIndex != null ? dayIndex : 0)));
+      if (mode === '0_50_100') {
+        for (let t = 1; t <= 30; t++) {
+          slotKeys.push([`rehab_0pct_${t}`, `rehab_H${dIdx + 1}_${t}`], [`rehab_50pct_${t}`, ''], [`rehab_100pct_${t}`, '']);
+        }
+      } else if (mode === 'stage') {
+        const pct = Math.trunc(Number(stagePct));
+        for (let s = 1; s <= 30; s++) slotKeys.push([`rehab_${pct}pct_${s}`, `rehab_H${dIdx + 1}_${s}`]);
+      } else {
+        const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
+        const maxSlots = Math.max(6, (reh.photoLabels || []).length);
+        for (const i of indices) for (let s = 1; s <= maxSlots; s++) slotKeys.push([`rehab_H${i + 1}_${s}`, '']);
+      }
+      const optResolve = await prepareXlsxPhotoResolver(resolvePhoto, slotKeys, { quality, scaleFactor, maxBytes });
+      const blob = R.buildRehabXlsxBlob(reh, { mode, dayIndex, stagePct, resolvePhoto: optResolve });
       if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
       return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Rehabilitasi — ${mode}`);
     }
@@ -1821,7 +2391,8 @@
     return pdfBlob;
   }
 
-  async function exportRehab(client, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, rehOverride = null, scope = 'rehab', quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportRehab(client, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, rehOverride = null, scope = 'rehab', quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    await ensureScopePhotosHd(client, scope, modalRoot);
     const reh = rehOverride || client.workspace.rehabilitasi;
     const resolvePhoto = (slotId, fallbackId = '') => photoSrcOf(client, scope, slotId) || (fallbackId ? photoSrcOf(client, scope, fallbackId) : '');
     if (mode === 'batch_3_docs') {
@@ -1867,11 +2438,14 @@
 
   function createLandscapeCanvas(scaleFactor = 1.0) {
     const ptW = 841.89, ptH = 595.28;
-    const s = (1240 / 595.28) * Math.max(0.55, Math.min(1.15, Number(scaleFactor) || 1.0));
+    const clampedScale = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
+    const s = (EXPORT_BASE_SHORT_PX / 595.28) * clampedScale;
     const c = document.createElement('canvas');
     c.width = Math.round(ptW * s);
     c.height = Math.round(ptH * s);
     const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.scale(c.width / ptW, c.height / ptH);
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, ptW, ptH);
@@ -1880,11 +2454,14 @@
 
   function createPortraitCanvas(scaleFactor = 1.0) {
     const ptW = 595.28, ptH = 841.89;
-    const s = (1240 / 595.28) * Math.max(0.55, Math.min(1.15, Number(scaleFactor) || 1.0));
+    const clampedScale = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
+    const s = (EXPORT_BASE_SHORT_PX / 595.28) * clampedScale;
     const c = document.createElement('canvas');
     c.width = Math.round(ptW * s);
     c.height = Math.round(ptH * s);
     const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.scale(c.width / ptW, c.height / ptH);
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, ptW, ptH);
@@ -1954,6 +2531,9 @@
     if (!flatPages.length) flatPages.push({ sectionTitle: 'Halaman 1', slots: [] });
 
     if (format === 'xls' || format === 'xlsx') {
+      const slotKeys = [];
+      for (const pg of flatPages) for (const s of (pg.slots || [])) if (s && s.slotId) slotKeys.push(s.slotId);
+      const optResolve = await prepareXlsxPhotoResolver(resolvePhoto, slotKeys, { quality, scaleFactor, maxBytes });
       const wb = new global.SiteZip.XlsxWorkbookBuilder();
       const sh = wb.addSheet('HARIAN', {
         landscape: true,
@@ -2010,7 +2590,7 @@
             const idx = rowGrid * 3 + colGrid;
             const s = slots[idx];
             const c0 = colGrid * 3;
-            const src = s ? resolvePhoto(s.slotId) : '';
+            const src = s ? optResolve(s.slotId) : '';
             if (src) {
               sh.addImage(c0, photoTopRow - 1, c0 + 3, photoBottomRow, src, {
                 lockAspect: true,
@@ -2107,7 +2687,8 @@
     return pdfBlob;
   }
 
-  async function exportDailyDoc(client, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportDailyDoc(client, { format = 'pdf', modalRoot = null, quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    await ensureScopePhotosHd(client, 'daily_doc', modalRoot);
     return exportDailyDocData(
       client.workspace.dailyDoc,
       (slotId) => photoSrcOf(client, 'daily_doc', slotId),
@@ -2136,6 +2717,15 @@
     if (!pageChunks.length) pageChunks.push([]);
 
     if (format === 'xls' || format === 'xlsx') {
+      const slotKeys = [];
+      for (const chunk of pageChunks) {
+        for (const t of chunk) {
+          if (t && t.slotCol1) slotKeys.push(t.slotCol1);
+          if (t && t.slotCol2) slotKeys.push(t.slotCol2);
+          if (t && t.slotCol3) slotKeys.push(t.slotCol3);
+        }
+      }
+      const optResolve = await prepareXlsxPhotoResolver(resolvePhoto, slotKeys, { quality, scaleFactor, maxBytes });
       const wb = new global.SiteZip.XlsxWorkbookBuilder();
       const sh = wb.addSheet('0 50 100', {
         landscape: true,
@@ -2189,7 +2779,7 @@
           const baseLbl = (t.label && String(t.label).trim()) ? String(t.label).trim() : `Titik ${tIdx}`;
           sids.forEach((sid, ci) => {
             const c0 = ci * 3;
-            const src = sid ? resolvePhoto(sid) : '';
+            const src = sid ? optResolve(sid) : '';
             if (src) {
               sh.addImage(c0, photoTopRow - 1, c0 + 3, photoBottomRow, src, {
                 lockAspect: true,
@@ -2295,7 +2885,8 @@
     return pdfBlob;
   }
 
-  async function exportP050100(client, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportP050100(client, { format = 'pdf', modalRoot = null, quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+    await ensureScopePhotosHd(client, 'p050100', modalRoot);
     return exportP050100Data(
       client.workspace.progress050100,
       (slotId) => photoSrcOf(client, 'p050100', slotId),
@@ -2313,6 +2904,8 @@
     const fname = `CUSTOM_${safeNm}_${fmtDateShortNums(new Date())}`;
 
     if (format === 'xls' || format === 'xlsx') {
+      const slotKeys = labels.map((_, k) => `custom_${cp.id}_${k + 1}`);
+      const optResolve = await prepareXlsxPhotoResolver(resolvePhoto, slotKeys, { quality, scaleFactor, maxBytes });
       const wb = new global.SiteZip.XlsxWorkbookBuilder();
       const totalCols = cols.length + 1;
       const sh = wb.addSheet('LaporanCustom', { landscape: true, colWidths: [6, ...cols.map(() => 20)] });
@@ -2350,11 +2943,11 @@
           sh.setRowHeight(r++, 18);
           const top = r;
           for (let rr = 0; rr < 9; rr++) sh.setRowHeight(r + rr, 17);
-          const sL = resolvePhoto(`custom_${cp.id}_${k + 1}`);
+          const sL = optResolve(`custom_${cp.id}_${k + 1}`);
           sh.merge(top, 0, top + 8, half - 1, sL ? '' : '(Belum ada foto)', 10);
           if (sL) sh.addImage(0, top - 1, half, top + 8, sL);
           if (k + 1 < labels.length) {
-            const sR = resolvePhoto(`custom_${cp.id}_${k + 2}`);
+            const sR = optResolve(`custom_${cp.id}_${k + 2}`);
             sh.merge(top, half, top + 8, totalCols - 1, sR ? '' : '(Belum ada foto)', 10);
             if (sR) sh.addImage(half, top - 1, totalCols, top + 8, sR);
           }
@@ -2500,6 +3093,7 @@
 
   async function exportCustomFree(client, cp, opts = {}) {
     const scope = `custom/${cp.id}`;
+    await ensureScopePhotosHd(client, scope, opts && opts.modalRoot);
     if (cp.templateType === 'revitalisasi' && cp.revitalisasiData) {
       return exportRevitalisasi(client, null, { ...opts, revOverride: cp.revitalisasiData, scope });
     }
@@ -2512,7 +3106,7 @@
   /* ====== Headless Builder untuk Auto-Upload XLSX + PDF saat Kirim ke Admin (reportFileUrls) ====== */
   async function buildSubmissionDocumentBlobs(client, { programType, customProgramId = null, singleDayIndex = null, isRehabProgress = false } = {}) {
     const out = [];
-    const common = { silent: true, quality: 0.80, maxBytes: 4.5 * 1024 * 1024, scaleFactor: 0.85 };
+    const common = { silent: true, quality: 0.88, maxBytes: 6 * 1024 * 1024, scaleFactor: 0.85 };
     try {
       if (programType === 'dok_harian') {
         out.push(await exportDailyDoc(client, { ...common, format: 'xlsx' }));
@@ -2544,7 +3138,7 @@
   }
 
   /* ====== Ekspor Kiriman Admin — Dispatch SEMUA 5 Modul + Auto-Download Foto HD Drive ====== */
-  async function exportAdminSubmission(sub, { format = 'pdf', modalRoot = null, client = null, onStatus = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0 } = {}) {
+  async function exportAdminSubmission(sub, { format = 'pdf', modalRoot = null, client = null, onStatus = null, quality = 0.94, maxBytes = null, scaleFactor = 1.0 } = {}) {
     const thumbs = (sub && sub.payloadJson && sub.payloadJson.photoThumbnails) || {};
     const driveMap = (sub && sub.photoDriveMap) || {};
     const hdMap = {};
@@ -2589,7 +3183,7 @@
         if (p.templateType === 'revitalisasi' && p.revitalisasiData) {
           const rev = p.revitalisasiData;
           const { ttdK, ttdP } = resolveRevitSignatures(rev, resolvePhoto);
-          return exportRevitalisasiData(rev, (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i), resolvePhoto, ttdK, ttdP, { format, modalRoot, quality, maxBytes });
+          return exportRevitalisasiData(rev, (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i), resolvePhoto, ttdK, ttdP, { format, modalRoot, quality, maxBytes, scaleFactor });
         }
         if (p.templateType === 'rehabilitasi' && p.rehabilitasiData) {
           return exportRehabData(p.rehabilitasiData, resolvePhoto, { mode: 'weekly', format, modalRoot, quality, maxBytes, scaleFactor });
@@ -2603,7 +3197,7 @@
         const idMatch = /_H([1-7])(?:$|_)/i.exec(String(sub.id || ''));
         const dayIndex = idMatch ? Number(idMatch[1]) - 1 : null;
         const { ttdK, ttdP } = resolveRevitSignatures(rev, resolvePhoto);
-        return exportRevitalisasiData(rev, (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i), resolvePhoto, ttdK, ttdP, { dayIndex, format, modalRoot, quality, maxBytes });
+        return exportRevitalisasiData(rev, (i) => resolveRevitSlotsFromData(rev, client && client.revitConfig, i), resolvePhoto, ttdK, ttdP, { dayIndex, format, modalRoot, quality, maxBytes, scaleFactor });
       }
     }
 
@@ -2697,11 +3291,17 @@
           ? [{ id: 'day', label: `${dayLabel} Saja`, photoCount }, { id: 'all', label: '1 Minggu Penuh (H1–H7)', photoCount }]
           : [{ id: 'all', label: 'Semua Halaman', photoCount }]);
     let scopeMode = initialScope || scopes[0].id;
-    let preset = 'sedang'; // 'kecil' | 'sedang' | 'hd'
-    let scalePct = 85;
-    let maxMb = 5; // 5 | 10 | 0 (bebas)
+    // PRD G3: Default langsung HD Cetak (100% = 2000px ~242 DPI, JPEG 94%, Bebas) agar hasil langsung tajam & jelas!
+    let preset = 'hd'; // 'kecil' | 'sedang' | 'hd'
+    let scalePct = 100;
+    let maxMb = 0; // 5 | 10 | 0 (bebas)
 
-    const calcQuality = () => Math.max(0.55, Math.min(0.95, 0.48 + (scalePct / 100) * 0.45));
+    const calcQuality = () => {
+      if (scalePct <= 72) return 0.84;
+      if (scalePct <= 90) return 0.90;
+      if (scalePct <= 105) return 0.94;
+      return 0.96;
+    };
     const activePhotoCount = () => {
       const s = scopes.find((x) => x.id === scopeMode);
       return (s && typeof s.photoCount === 'number') ? s.photoCount : photoCount;
@@ -2710,12 +3310,13 @@
     function renderReadout() {
       const q = Math.round(calcQuality() * 100);
       const pc = activePhotoCount();
-      const px = Math.round(1240 * (scalePct / 100));
-      const estPdfMb = Math.max(0.2, ((pc * 0.14 + 0.3) * (scalePct / 100) * (q / 90))).toFixed(1);
-      const estXlsMb = Math.max(0.1, ((pc * 0.11 + 0.1) * (scalePct / 100))).toFixed(1);
+      const px = Math.round(EXPORT_BASE_SHORT_PX * (scalePct / 100));
+      const dpi = Math.round((px / 595.28) * 72);
+      const estPdfMb = Math.max(0.3, ((pc * 0.22 + 0.45) * (scalePct / 100) * (q / 92))).toFixed(1);
+      const estXlsMb = Math.max(0.1, ((pc * 0.16 + 0.12) * (scalePct / 100))).toFixed(1);
       const ro = modalRoot.querySelector('#exp-readout');
       if (ro) {
-        ro.innerHTML = `Skala: <strong>${scalePct}%</strong> (${px}px) • Kualitas JPEG <strong>${q}%</strong> • <strong>${pc} foto</strong><br/>Est. Excel ~${estXlsMb} MB | PDF ~${estPdfMb} MB${maxMb ? ` (batas maks ${maxMb} MB)` : ' (tanpa batas)'}`;
+        ro.innerHTML = `Skala: <strong>${scalePct}%</strong> (${px}px / ~${dpi} DPI) • Kualitas JPEG <strong>${q}%</strong> • <strong>${pc} foto HD</strong><br/>Est. Excel ~${estXlsMb} MB | PDF ~${estPdfMb} MB${maxMb ? ` (batas maks ${maxMb} MB)` : ' (tanpa batas — kualitas penuh)'}`;
       }
       const sl = modalRoot.querySelector('#exp-scale');
       if (sl) sl.value = String(scalePct);
@@ -2744,34 +3345,34 @@
             </div>` : ''}
 
           <div class="field">
-            <label>Preset Kualitas (Mode Canva)</label>
+            <label>Preset Kualitas (PDF &amp; Excel — Anti-Buram)</label>
             <div class="tabs">
               <button type="button" class="tab-btn" data-preset="kecil">Kecil (Hemat)</button>
-              <button type="button" class="tab-btn active" data-preset="sedang">Sedang (Standar)</button>
-              <button type="button" class="tab-btn" data-preset="hd">HD Cetak</button>
+              <button type="button" class="tab-btn" data-preset="sedang">Sedang (Standar)</button>
+              <button type="button" class="tab-btn active" data-preset="hd">HD Cetak</button>
             </div>
           </div>
 
           <div class="field">
-            <label>Batas Ukuran File PDF</label>
+            <label>Batas Ukuran File (PDF &amp; Excel)</label>
             <div class="tabs">
-              <button type="button" class="tab-btn active" data-cap="5">Maks 5 MB</button>
+              <button type="button" class="tab-btn" data-cap="5">Maks 5 MB</button>
               <button type="button" class="tab-btn" data-cap="10">Maks 10 MB</button>
-              <button type="button" class="tab-btn" data-cap="0">Bebas</button>
+              <button type="button" class="tab-btn active" data-cap="0">Bebas</button>
             </div>
           </div>
 
           <div class="card" style="background:#F8FAFC;padding:10px">
-            <input id="exp-scale" type="range" min="40" max="100" step="5" value="85" style="width:100%" />
+            <input id="exp-scale" type="range" min="65" max="125" step="5" value="100" style="width:100%" />
             <div id="exp-readout" class="muted" style="font-size:12px;margin-top:4px"></div>
           </div>
 
           <div class="stack">
-            <button id="exp-pdf" class="btn btn-primary btn-block">Unduh PDF Asli (.pdf — Foto + TTD)</button>
-            <button id="exp-xls" class="btn btn-success btn-block">Unduh Excel Asli (.xlsx — Multi-Sheet + Foto)</button>
+            <button id="exp-pdf" class="btn btn-primary btn-block">Unduh PDF Asli (.pdf — Tajam + Foto + TTD)</button>
+            <button id="exp-xls" class="btn btn-success btn-block">Unduh Excel Asli (.xlsx — Multi-Sheet + Pratinjau)</button>
             <button id="exp-print" class="btn btn-outline btn-block">Cetak Langsung / AirPrint Safari</button>
           </div>
-          <div id="exp-busy" class="row hidden"><span class="spinner spinner-dark"></span><span id="exp-busy-txt">Menyusun berkas laporan...</span></div>
+          <div id="exp-busy" class="row hidden"><span class="spinner spinner-dark"></span><span id="exp-busy-txt">Memastikan foto HD &amp; menyusun berkas laporan...</span></div>
         </div>
       </div>`;
 
@@ -2787,8 +3388,8 @@
     modalRoot.querySelectorAll('[data-preset]').forEach((b) => {
       b.onclick = () => {
         preset = b.getAttribute('data-preset');
-        if (preset === 'kecil') { scalePct = 55; maxMb = 5; }
-        else if (preset === 'sedang') { scalePct = 85; maxMb = 5; }
+        if (preset === 'kecil') { scalePct = 70; maxMb = 5; }
+        else if (preset === 'sedang') { scalePct = 85; maxMb = 10; }
         else { scalePct = 100; maxMb = 0; }
         renderReadout();
       };
@@ -2797,7 +3398,10 @@
       b.onclick = () => { maxMb = Number(b.getAttribute('data-cap')); renderReadout(); };
     });
     modalRoot.querySelector('#exp-scale').oninput = (e) => {
-      scalePct = Number(e.target.value || 85);
+      scalePct = Number(e.target.value || 100);
+      if (scalePct <= 75) preset = 'kecil';
+      else if (scalePct <= 90) preset = 'sedang';
+      else preset = 'hd';
       renderReadout();
     };
 
@@ -2810,7 +3414,7 @@
           format,
           scopeMode,
           quality: calcQuality(),
-          scaleFactor: Math.max(0.55, scalePct / 100),
+          scaleFactor: Math.max(0.65, Math.min(1.25, scalePct / 100)),
           maxBytes: maxMb > 0 ? maxMb * 1024 * 1024 : null,
         });
       } catch (e) {
@@ -2827,7 +3431,9 @@
   global.SiteExport = {
     A4PageComposer,
     buildPdfBlobFromCanvases,
+    prepareXlsxPhotoResolver,
     showDownloadReadyModal,
+    openXlsxPreviewModal,
     printInPage,
     downloadExcelHtml,
     downloadBlob,

@@ -287,7 +287,8 @@
           rotationDeg,
           cropRect,
           mapTileImg: curTile,
-          longSide: 1920,
+          longSide: 2048,
+          jpegQuality: 0.94,
         });
         destroyed = true;
         modalRoot.innerHTML = '';

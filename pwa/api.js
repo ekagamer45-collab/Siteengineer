@@ -2156,7 +2156,7 @@
       await this._saveAuthCfg();
 
       if (!this.isAdmin(this.currentUser)) {
-        if (onProgress) onProgress('Menarik data & foto dari Cloud...');
+        if (onProgress) onProgress('Menarik data & foto HD dari Cloud...');
         try { await this.syncFromCloud({ downloadMissingDrive: false }); } catch (_) {}
       }
       this.startSessionHeartbeat();
@@ -2493,11 +2493,13 @@
           continue;
         }
         const prev = this.workspace.photos[mKey] || {};
+        const fpChanged = Boolean(val.fp && prev.fp && val.fp !== prev.fp && val.driveId);
         this.workspace.photos[mKey] = {
           ...prev,
           scope,
           fileName,
           slotId,
+          hdDataUrl: fpChanged ? '' : (prev.hdDataUrl || ''),
           fp: val.fp || prev.fp || '',
           driveId: val.driveId || prev.driveId || '',
           updatedAt: val.updatedAt || prev.updatedAt || toLocalIsoString(),
@@ -2548,26 +2550,8 @@
       await this._saveLocalSnapshot('Backup otomatis (.pre_sync)');
       let photoUpdatedCount = this._applyWorkspacePayload(ws);
       if (downloadMissingDrive) {
-        const missing = Object.entries(this.workspace.photos)
-          .filter(([, p]) => !p.deleted && p.driveId && !p.hdDataUrl);
-        this.cloudSyncProgress = { active: missing.length > 0, done: 0, total: missing.length, message: `Mengunduh foto HD (0/${missing.length})...` };
-        for (let i = 0; i < missing.length; i++) {
-          const [mKey, p] = missing[i];
-          this.cloudSyncProgress = { active: true, done: i, total: missing.length, message: `Mengunduh foto HD (${i + 1}/${missing.length})...` };
-          if (onProgress) onProgress(this.cloudSyncProgress);
-          try {
-            const dataUrl = await this.downloadPhotoFromDrive(p.driveId);
-            if (dataUrl) {
-              p.hdDataUrl = dataUrl;
-              if (!p.thumbBase64 && global.SitePhoto && global.SitePhoto.encodeThumbnailFromDataUrl) {
-                p.thumbBase64 = await global.SitePhoto.encodeThumbnailFromDataUrl(dataUrl);
-              }
-              this.workspace.photos[mKey] = p;
-              photoUpdatedCount++;
-            }
-          } catch (_) {}
-        }
-        this.cloudSyncProgress = { active: false, done: missing.length, total: missing.length, message: '' };
+        const hydrated = await this.hydrateMissingHdPhotos({ onProgress });
+        photoUpdatedCount += hydrated;
       }
 
       this.workspace.lastSyncedAt = ws.updatedAt || toLocalIsoString();
@@ -2575,6 +2559,122 @@
       await this.saveUserWorkspaceToIdb();
       this.initHistoryBaseline();
       return photoUpdatedCount;
+    }
+
+    /**
+     * PRD G1: Otomatis lengkapi `driveId` yang hilang dari kiriman cloud lama milik akun ini,
+     * lalu unduh seluruh foto HD dari Google Drive di latar belakang atau sebelum ekspor
+     * sehingga setiap foto akun / foto lama yang belum dihapus selalu tampil HD & tajam.
+     */
+    async _recoverMissingDriveIdsFromSubmissions() {
+      const u = this.currentUser;
+      if (!u || this._recoveredDriveIdsFor === u.id) return 0;
+      const orphanEntries = Object.entries(this.workspace.photos || {})
+        .filter(([, p]) => p && !p.deleted && !p.hdDataUrl && !p.driveId && p.thumbBase64);
+      if (!orphanEntries.length) return 0;
+      this._recoveredDriveIdsFor = u.id;
+      try {
+        const subs = await this.fetchSubmissions({ onlyUserId: u.id, onlyUsername: u.username });
+        const slotToDrive = new Map();
+        for (const s of subs) {
+          const dMap = (s && s.photoDriveMap && typeof s.photoDriveMap === 'object') ? s.photoDriveMap : {};
+          for (const [k, fid] of Object.entries(dMap)) {
+            if (!fid || isSidecarPhotoKey(k)) continue;
+            const sid = k.replace(/\.(jpe?g|png)$/i, '').toLowerCase();
+            if (!slotToDrive.has(sid)) slotToDrive.set(sid, String(fid));
+          }
+        }
+        let recovered = 0;
+        for (const [mKey, p] of orphanEntries) {
+          const fid = slotToDrive.get(String(p.slotId || '').toLowerCase());
+          if (fid) {
+            p.driveId = fid;
+            this.workspace.photos[mKey] = p;
+            recovered++;
+          }
+        }
+        return recovered;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    async ensurePhotoHd(scope, slotId) {
+      const mKey = photoManifestKey(scope, `${slotId}.jpg`);
+      const entry = (this.workspace && this.workspace.photos)
+        ? (this.workspace.photos[mKey] || this.workspace.photos[photoManifestKey(scope, `${slotId}.png`)])
+        : null;
+      if (!entry || entry.deleted) return '';
+      if (entry.hdDataUrl && entry.hdDataUrl.length > 16000) return entry.hdDataUrl;
+      if (!entry.driveId) {
+        await this._recoverMissingDriveIdsFromSubmissions();
+      }
+      if (!entry.driveId) return entry.hdDataUrl || (entry.thumbBase64 ? `data:image/jpeg;base64,${entry.thumbBase64}` : '');
+      if (!this._hdInFlight) this._hdInFlight = new Map();
+      if (this._hdInFlight.has(mKey)) return this._hdInFlight.get(mKey);
+      const task = (async () => {
+        try {
+          const dataUrl = await this.downloadPhotoFromDrive(entry.driveId);
+          if (dataUrl) {
+            entry.hdDataUrl = dataUrl;
+            if (global.SitePhoto && global.SitePhoto.encodeThumbnailFromDataUrl) {
+              try { entry.thumbBase64 = await global.SitePhoto.encodeThumbnailFromDataUrl(dataUrl); } catch (_) {}
+            }
+            this.workspace.photos[mKey] = entry;
+            await this.saveUserWorkspaceToIdb().catch(() => {});
+            return dataUrl;
+          }
+        } catch (_) {}
+        return entry.hdDataUrl || (entry.thumbBase64 ? `data:image/jpeg;base64,${entry.thumbBase64}` : '');
+      })().finally(() => {
+        if (this._hdInFlight) this._hdInFlight.delete(mKey);
+      });
+      this._hdInFlight.set(mKey, task);
+      return task;
+    }
+
+    async hydrateMissingHdPhotos({ scope = null, slotIds = null, onProgress = null, onPhotoHydrated = null, concurrency = 2 } = {}) {
+      if (!this.currentUser || !this.workspace || !this.workspace.photos) return 0;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
+
+      await this._recoverMissingDriveIdsFromSubmissions();
+      const slotSet = Array.isArray(slotIds) && slotIds.length ? new Set(slotIds.map((s) => String(s))) : null;
+      const missing = Object.entries(this.workspace.photos).filter(([, p]) => {
+        if (!p || p.deleted || !p.driveId) return false;
+        if (p.hdDataUrl && p.hdDataUrl.length > 16000) return false;
+        if (scope && p.scope !== scope) return false;
+        if (slotSet && !slotSet.has(String(p.slotId || ''))) return false;
+        return true;
+      });
+      if (!missing.length) return 0;
+
+      this.cloudSyncProgress = { active: true, done: 0, total: missing.length, message: `Memuat foto HD (0/${missing.length})...` };
+      if (onProgress) onProgress(this.cloudSyncProgress);
+      let done = 0;
+      let updated = 0;
+      let ptr = 0;
+      const workers = Math.max(1, Math.min(3, concurrency));
+
+      const runWorker = async () => {
+        while (ptr < missing.length) {
+          const [mKey, p] = missing[ptr++];
+          try {
+            const hd = await this.ensurePhotoHd(p.scope, p.slotId);
+            if (hd && hd.length > 16000) {
+              updated++;
+              if (onPhotoHydrated) onPhotoHydrated(mKey, this.workspace.photos[mKey] || p);
+            }
+          } catch (_) {}
+          done++;
+          this.cloudSyncProgress = { active: done < missing.length, done, total: missing.length, message: `Memuat foto HD (${done}/${missing.length})...` };
+          if (onProgress) onProgress(this.cloudSyncProgress);
+        }
+      };
+
+      await Promise.all(Array.from({ length: workers }, () => runWorker()));
+      this.cloudSyncProgress = { active: false, done: missing.length, total: missing.length, message: '' };
+      if (updated > 0) await this.saveUserWorkspaceToIdb().catch(() => {});
+      return updated;
     }
 
     async fetchDeviceBackups(userId = this.currentUser?.id) {
