@@ -647,7 +647,14 @@
     if (!src) return Promise.resolve(null);
     return new Promise((resolve) => {
       const img = new Image();
-      img.onload = () => resolve(img.naturalWidth > 0 ? img : null);
+      img.onload = () => {
+        if (img.naturalWidth > 0) {
+          img._rawSrc = src;
+          resolve(img);
+        } else {
+          resolve(null);
+        }
+      };
       img.onerror = () => resolve(null);
       img.src = src;
     });
@@ -1367,7 +1374,11 @@
     ctx.restore();
   }
 
-  function createRevitPageCanvas(scaleFactor = 1.0) {
+  function createRevitPageCanvas(scaleFactor = 1.0, vectorDoc = null) {
+    if (vectorDoc) {
+      const pg = vectorDoc.addPage(REVIT_PT_W, REVIT_PT_H);
+      return { canvas: pg, ctx: pg };
+    }
     const clampedScale = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
     const dpiScale = (EXPORT_BASE_SHORT_PX / REVIT_PT_W) * clampedScale;
     const c = document.createElement('canvas');
@@ -1948,7 +1959,10 @@
     const { HARI_NAMA, mondayOf, addDays } = global.SiteApi;
     const mulai = mondayOf((rev && rev.mulai) || new Date());
     const scaleFactor = (pdfOpts && pdfOpts.scaleFactor != null) ? Number(pdfOpts.scaleFactor) : 1.0;
+    const vectorDoc = global.SitePdfVector ? new global.SitePdfVector.PdfVectorDocument() : null;
     const [ketuaImg, pengawasImg] = await Promise.all([loadImgSafe(ttdKSrc), loadImgSafe(ttdPSrc)]);
+    if (ketuaImg) ketuaImg._isSignature = true;
+    if (pengawasImg) pengawasImg._isSignature = true;
     const headerBg = '#DCE6F2';
     const pages = [];
 
@@ -1960,7 +1974,7 @@
       const dateStr = revitFmtDateLong(dt);
 
       // 1. Halaman Data Harian
-      const dataPg = createRevitPageCanvas(scaleFactor);
+      const dataPg = createRevitPageCanvas(scaleFactor, vectorDoc);
       const ctx = dataPg.ctx;
       let y = drawRevitHeader(ctx, rev, dayName, dt) + 8;
 
@@ -2102,7 +2116,7 @@
         pages.push({ canvas: dataPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
       } else {
         pages.push({ canvas: dataPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
-        const sigPg = createRevitPageCanvas(scaleFactor);
+        const sigPg = createRevitPageCanvas(scaleFactor, vectorDoc);
         const sy = drawRevitHeader(sigPg.ctx, rev, dayName, dt) + 24;
         drawRevitSignatures(sigPg.ctx, sy, rev, ketuaImg, pengawasImg);
         pages.push({ canvas: sigPg.canvas, footerPrefix: `Laporan Harian ${dayName} (${dateStr})` });
@@ -2113,7 +2127,7 @@
       for (let start = 0; start < slots.length; start += REVIT_PHOTOS_PER_PAGE) {
         const chunk = slots.slice(start, start + REVIT_PHOTOS_PER_PAGE);
         const imgs = await Promise.all(chunk.map((s) => loadImgSafe(resolvePhoto(s.id))));
-        const pg = createRevitPageCanvas(scaleFactor);
+        const pg = createRevitPageCanvas(scaleFactor, vectorDoc);
         const pctx = pg.ctx;
         let py = drawRevitHeader(pctx, rev, dayName, dt) + 6;
 
@@ -2139,6 +2153,13 @@
       fctx.fillText(`${pages[pi].footerPrefix} - Hal. ${pi + 1}/${total}`, REVIT_PT_W - REVIT_MARGIN, REVIT_PT_H - REVIT_MARGIN);
     }
 
+    if (vectorDoc) {
+      return vectorDoc.buildBlob({
+        quality: (pdfOpts && pdfOpts.quality) || 0.94,
+        scaleFactor,
+        maxBytes: pdfOpts && pdfOpts.maxBytes,
+      });
+    }
     return buildPdfBlobFromCanvases(pages.map((p) => p.canvas), { quality: (pdfOpts && pdfOpts.quality) || 0.90, maxBytes: pdfOpts && pdfOpts.maxBytes });
   }
 
@@ -2374,19 +2395,29 @@
       if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
       return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Rehabilitasi — ${mode}`);
     }
-    const canvases = await R.buildRehabPdfCanvases(reh, { mode, dayIndex, stagePct, resolvePhoto, scaleFactor });
     if (format === 'print') {
+      const canvases = await R.buildRehabPdfCanvases(reh, { mode, dayIndex, stagePct, resolvePhoto, scaleFactor });
       printInPage(fname, R.buildPrintHtmlFromCanvases(canvases));
       return null;
     }
-    const pdfBlob = buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
+    let pdfBlob;
+    let pageCount = 0;
+    if (global.SitePdfVector && R.buildRehabPdfVectorBlob) {
+      const vec = await R.buildRehabPdfVectorBlob(reh, { mode, dayIndex, stagePct, resolvePhoto, quality, scaleFactor, maxBytes });
+      pdfBlob = vec.blob;
+      pageCount = vec.pageCount;
+    } else {
+      const canvases = await R.buildRehabPdfCanvases(reh, { mode, dayIndex, stagePct, resolvePhoto, scaleFactor });
+      pdfBlob = buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
+      pageCount = canvases.length;
+    }
     if (silent) return { blob: pdfBlob, filename: `${fname}.pdf`, mimeType: 'application/pdf' };
     showDownloadReadyModal(modalRoot, {
       blob: pdfBlob,
       filename: `${fname}.pdf`,
       mimeType: 'application/pdf',
       title: fname,
-      summary: `PDF Rehabilitasi (${canvases.length} halaman — Cover/Rekap/Kurva S/Harian/Foto)`,
+      summary: `PDF Vektor HD Rehabilitasi (${pageCount} halaman — Cover/Rekap/Kurva S/Harian/Foto)`,
     });
     return pdfBlob;
   }
@@ -2436,8 +2467,12 @@
     ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
   }
 
-  function createLandscapeCanvas(scaleFactor = 1.0) {
+  function createLandscapeCanvas(scaleFactor = 1.0, vectorDoc = null) {
     const ptW = 841.89, ptH = 595.28;
+    if (vectorDoc) {
+      const pg = vectorDoc.addPage(ptW, ptH);
+      return { canvas: pg, ctx: pg, w: ptW, h: ptH };
+    }
     const clampedScale = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
     const s = (EXPORT_BASE_SHORT_PX / 595.28) * clampedScale;
     const c = document.createElement('canvas');
@@ -2452,8 +2487,12 @@
     return { canvas: c, ctx, w: ptW, h: ptH };
   }
 
-  function createPortraitCanvas(scaleFactor = 1.0) {
+  function createPortraitCanvas(scaleFactor = 1.0, vectorDoc = null) {
     const ptW = 595.28, ptH = 841.89;
+    if (vectorDoc) {
+      const pg = vectorDoc.addPage(ptW, ptH);
+      return { canvas: pg, ctx: pg, w: ptW, h: ptH };
+    }
     const clampedScale = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
     const s = (EXPORT_BASE_SHORT_PX / 595.28) * clampedScale;
     const c = document.createElement('canvas');
@@ -2611,9 +2650,10 @@
       return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi Harian (${flatPages.length} hal)`);
     }
 
+    const vectorDoc = (format === 'pdf' && global.SitePdfVector) ? new global.SitePdfVector.PdfVectorDocument() : null;
     const canvases = [];
     for (const pg of flatPages) {
-      const p = createLandscapeCanvas(scaleFactor);
+      const p = createLandscapeCanvas(scaleFactor, vectorDoc);
       const ctx = p.ctx;
       const M = 22;
       const W = p.w - M * 2;
@@ -2675,14 +2715,16 @@
       printInPage(fname, global.SiteRehabExport.buildPrintHtmlFromCanvases(canvases));
       return null;
     }
-    const pdfBlob = buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
+    const pdfBlob = vectorDoc
+      ? vectorDoc.buildBlob({ quality, scaleFactor, maxBytes })
+      : buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
     if (silent) return { blob: pdfBlob, filename: `${fname}.pdf`, mimeType: 'application/pdf' };
     showDownloadReadyModal(modalRoot, {
       blob: pdfBlob,
       filename: `${fname}.pdf`,
       mimeType: 'application/pdf',
       title: fname,
-      summary: `PDF Dokumentasi Harian Landscape 3×2 (${canvases.length} halaman)`,
+      summary: `PDF Vektor HD Dokumentasi Harian Landscape 3×2 (${canvases.length} halaman)`,
     });
     return pdfBlob;
   }
@@ -2805,9 +2847,10 @@
       return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi 0% 50% 100% (${pageChunks.length} hal)`);
     }
 
+    const vectorDoc = (format === 'pdf' && global.SitePdfVector) ? new global.SitePdfVector.PdfVectorDocument() : null;
     const canvases = [];
     for (const chunk of pageChunks) {
-      const p = createLandscapeCanvas(scaleFactor);
+      const p = createLandscapeCanvas(scaleFactor, vectorDoc);
       const ctx = p.ctx;
       const M = 22;
       const W = p.w - M * 2;
@@ -2873,14 +2916,16 @@
       printInPage(fname, global.SiteRehabExport.buildPrintHtmlFromCanvases(canvases));
       return null;
     }
-    const pdfBlob = buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
+    const pdfBlob = vectorDoc
+      ? vectorDoc.buildBlob({ quality, scaleFactor, maxBytes })
+      : buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
     if (silent) return { blob: pdfBlob, filename: `${fname}.pdf`, mimeType: 'application/pdf' };
     showDownloadReadyModal(modalRoot, {
       blob: pdfBlob,
       filename: `${fname}.pdf`,
       mimeType: 'application/pdf',
       title: fname,
-      summary: `PDF Dokumentasi 0% 50% 100% Landscape 3×2 (${canvases.length} halaman)`,
+      summary: `PDF Vektor HD Dokumentasi 0% 50% 100% Landscape 3×2 (${canvases.length} halaman)`,
     });
     return pdfBlob;
   }
@@ -2959,9 +3004,10 @@
       return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Program Custom ${cp.name}`);
     }
 
+    const vectorDoc = (format === 'pdf' && global.SitePdfVector) ? new global.SitePdfVector.PdfVectorDocument() : null;
     const canvases = [];
     // Halaman 1: A4 Landscape (Tabel dengan kolom NO + Catatan bawah + 2 TTD)
-    const p1 = createLandscapeCanvas(scaleFactor);
+    const p1 = createLandscapeCanvas(scaleFactor, vectorDoc);
     const ctx = p1.ctx;
     const M = 20;
     const W = p1.w - M * 2;
@@ -3026,7 +3072,7 @@
       for (let start = 0; start < labels.length; start += PER) {
         const chunk = labels.slice(start, start + PER);
         const imgs = await Promise.all(chunk.map((_, idx) => loadImgSafe(resolvePhoto(`custom_${cp.id}_${start + idx + 1}`))));
-        const pg = createPortraitCanvas(scaleFactor);
+        const pg = createPortraitCanvas(scaleFactor, vectorDoc);
         const pctx = pg.ctx;
         let py = M;
         pctx.fillStyle = '#000000';
@@ -3079,14 +3125,16 @@
       printInPage(fname, global.SiteRehabExport.buildPrintHtmlFromCanvases(canvases));
       return null;
     }
-    const pdfBlob = buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
+    const pdfBlob = vectorDoc
+      ? vectorDoc.buildBlob({ quality, scaleFactor, maxBytes })
+      : buildPdfBlobFromCanvases(canvases, { quality, maxBytes });
     if (silent) return { blob: pdfBlob, filename: `${fname}.pdf`, mimeType: 'application/pdf' };
     showDownloadReadyModal(modalRoot, {
       blob: pdfBlob,
       filename: `${fname}.pdf`,
       mimeType: 'application/pdf',
       title: fname,
-      summary: `PDF Program Custom ${cp.name} (${canvases.length} halaman)`,
+      summary: `PDF Vektor HD Program Custom ${cp.name} (${canvases.length} halaman)`,
     });
     return pdfBlob;
   }
@@ -3316,7 +3364,8 @@
       const estXlsMb = Math.max(0.1, ((pc * 0.16 + 0.12) * (scalePct / 100))).toFixed(1);
       const ro = modalRoot.querySelector('#exp-readout');
       if (ro) {
-        ro.innerHTML = `Skala: <strong>${scalePct}%</strong> (${px}px / ~${dpi} DPI) • Kualitas JPEG <strong>${q}%</strong> • <strong>${pc} foto HD</strong><br/>Est. Excel ~${estXlsMb} MB | PDF ~${estPdfMb} MB${maxMb ? ` (batas maks ${maxMb} MB)` : ' (tanpa batas — kualitas penuh)'}`;
+        const photoPx = scalePct >= 115 ? 2560 : (scalePct >= 98 ? 2048 : (scalePct >= 80 ? 1600 : 1280));
+        ro.innerHTML = `<strong>PDF Vektor Asli</strong> (teks, tabel &amp; grafik tajam di zoom berapa pun) • Foto HD <strong>${photoPx}px</strong> (JPEG ${q}%) • <strong>${pc} foto</strong><br/>Est. Excel ~${estXlsMb} MB | PDF ~${estPdfMb} MB${maxMb ? ` (batas maks ${maxMb} MB)` : ' (tanpa batas — kualitas penuh)'}`;
       }
       const sl = modalRoot.querySelector('#exp-scale');
       if (sl) sl.value = String(scalePct);
@@ -3368,7 +3417,7 @@
           </div>
 
           <div class="stack">
-            <button id="exp-pdf" class="btn btn-primary btn-block">Unduh PDF Asli (.pdf — Tajam + Foto + TTD)</button>
+            <button id="exp-pdf" class="btn btn-primary btn-block">Unduh PDF Vektor HD (.pdf — Tajam di Zoom Berapa Pun)</button>
             <button id="exp-xls" class="btn btn-success btn-block">Unduh Excel Asli (.xlsx — Multi-Sheet + Pratinjau)</button>
             <button id="exp-print" class="btn btn-outline btn-block">Cetak Langsung / AirPrint Safari</button>
           </div>

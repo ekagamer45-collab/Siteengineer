@@ -63,7 +63,14 @@
     if (!src) return Promise.resolve(null);
     return new Promise((resolve) => {
       const img = new Image();
-      img.onload = () => resolve(img.naturalWidth > 0 ? img : null);
+      img.onload = () => {
+        if (img.naturalWidth > 0) {
+          img._rawSrc = src;
+          resolve(img);
+        } else {
+          resolve(null);
+        }
+      };
       img.onerror = () => resolve(null);
       img.src = src;
     });
@@ -100,9 +107,13 @@
     }
   }
 
-  function createPage(landscape = false, scaleFactor = 1.0) {
+  function createPage(landscape = false, scaleFactor = 1.0, vectorDoc = null) {
     const ptW = landscape ? PT_L_W : PT_P_W;
     const ptH = landscape ? PT_L_H : PT_P_H;
+    if (vectorDoc) {
+      const pg = vectorDoc.addPage(ptW, ptH);
+      return { canvas: pg, ctx: pg, w: ptW, h: ptH, landscape };
+    }
     // Basis resolusi HD Cetak: 2000px sisi pendek (~242 DPI pada 100%, 1400px pada 70%, hingga 2500px / ~302 DPI pada 125%) — PRD G3
     const clampedScale = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
     const dpiScale = (2000 / PT_P_W) * clampedScale;
@@ -286,8 +297,8 @@
   }
 
   /* ====== 1. Cover Page (A4 Landscape — 100% persis lib/rehab_pdf_filler.dart:73-212) ====== */
-  function buildCoverCanvas(reh, scaleFactor) {
-    const pg = createPage(true, scaleFactor);
+  function buildCoverCanvas(reh, scaleFactor, vectorDoc = null) {
+    const pg = createPage(true, scaleFactor, vectorDoc);
     const ctx = pg.ctx;
     const M = 20;
     const W = pg.w - M * 2;
@@ -410,8 +421,8 @@
   }
 
   /* ====== 2. Rekapitulasi Kemajuan Pekerjaan (A4 Portrait + 3-Col TTD — persis lib/rehab_pdf_filler.dart:214-411) ====== */
-  function buildRekapCanvas(reh, metrics, scaleFactor) {
-    const pg = createPage(false, scaleFactor);
+  function buildRekapCanvas(reh, metrics, scaleFactor, vectorDoc = null) {
+    const pg = createPage(false, scaleFactor, vectorDoc);
     const ctx = pg.ctx;
     const M = 20;
     const W = pg.w - M * 2;
@@ -577,8 +588,8 @@
   }
 
   /* ====== 3. Time Schedule & Kurva S (A4 Landscape — persis lib/rehab_pdf_filler.dart:413-737) ====== */
-  function buildKurvaSCanvas(reh, metrics, scaleFactor) {
-    const pg = createPage(true, scaleFactor);
+  function buildKurvaSCanvas(reh, metrics, scaleFactor, vectorDoc = null) {
+    const pg = createPage(true, scaleFactor, vectorDoc);
     const ctx = pg.ctx;
     const M = 18;
     const W = pg.w - M * 2;
@@ -825,7 +836,7 @@
   }
 
   /* ====== 4. Kemajuan Pekerjaan Fisik (A4 Landscape, 2-row header + subtotal seksi + 16/hal + 2-Col TTD) ====== */
-  function buildKemajuanCanvases(reh, metrics, scaleFactor) {
+  function buildKemajuanCanvases(reh, metrics, scaleFactor, vectorDoc = null) {
     const flatRows = [];
     (reh.sections || []).forEach((sec, si) => {
       const st = metrics.sectionStats[si] || { sdMingguLalu: 0, mingguIni: 0, sdMingguIni: 0 };
@@ -851,7 +862,7 @@
     const totalPages = Math.ceil(flatRows.length / PER_PAGE);
     const out = [];
     for (let p = 0; p < totalPages; p++) {
-      const pg = createPage(true, scaleFactor);
+      const pg = createPage(true, scaleFactor, vectorDoc);
       const ctx = pg.ctx;
       const M = 18;
       const W = pg.w - M * 2;
@@ -984,8 +995,8 @@
   }
 
   /* ====== 5. Laporan Harian per Hari (A4 Landscape 4-Kolom + 2-Party TTD — persis lib/rehab_pdf_filler.dart:891-1196) ====== */
-  function buildDailyCanvas(reh, dayIdx, scaleFactor) {
-    const pg = createPage(true, scaleFactor);
+  function buildDailyCanvas(reh, dayIdx, scaleFactor, vectorDoc = null) {
+    const pg = createPage(true, scaleFactor, vectorDoc);
     const ctx = pg.ctx;
     const MH = 16, MV = 10;
     const W = pg.w - MH * 2;
@@ -1183,12 +1194,12 @@
   }
 
   /* ====== 6 & 7. Dokumentasi Portrait 2x3 (Harian & Single Progress Stage 0/50/100% — persis Android) ====== */
-  async function buildPortraitPhotoPages(reh, { title, progressPctText, slots, resolvePhoto, scaleFactor, isStage = false }) {
+  async function buildPortraitPhotoPages(reh, { title, progressPctText, slots, resolvePhoto, scaleFactor, isStage = false, vectorDoc = null }) {
     const PER_PAGE = 6;
     const totalPages = Math.max(1, Math.ceil(slots.length / PER_PAGE));
     const canvases = [];
     for (let p = 0; p < totalPages; p++) {
-      const pg = createPage(false, scaleFactor);
+      const pg = createPage(false, scaleFactor, vectorDoc);
       const ctx = pg.ctx;
       const M = 20;
       const W = pg.w - M * 2;
@@ -1267,14 +1278,14 @@
   }
 
   /* ====== 8. Gabungan 0_50_100-Pengawas (A4 Landscape 3x2 — persis lib/rehab_pdf_filler.dart:1585-1910) ====== */
-  async function buildProgress050100Canvases(reh, resolvePhoto, scaleFactor, dayIndex = 0) {
+  async function buildProgress050100Canvases(reh, resolvePhoto, scaleFactor, dayIndex = 0, vectorDoc = null) {
     const totalTitik = calcTotalTitik050100(reh);
     const dIdx = Math.max(0, Math.min(6, Number(dayIndex || 0)));
     const namaPek = (reh.namaPekerjaan && String(reh.namaPekerjaan).trim()) ? reh.namaPekerjaan : (reh.kegiatanDokumentasi || '-');
 
     const canvases = [];
     for (let start = 0; start < totalTitik; start += 2) {
-      const pg = createPage(true, scaleFactor);
+      const pg = createPage(true, scaleFactor, vectorDoc);
       const ctx = pg.ctx;
       const M = 20;
       const W = pg.w - M * 2;
@@ -1878,12 +1889,12 @@
     return clean(`rehabilitasi_harian_minggu_${reh.minggu || 1}_lengkap_${dd}_${mm}_${yyyy}`);
   }
 
-  async function buildRehabPdfCanvases(reh, { mode = 'weekly', dayIndex = null, stagePct = 0, resolvePhoto, scaleFactor = 1.0 }) {
+  async function buildRehabPdfCanvases(reh, { mode = 'weekly', dayIndex = null, stagePct = 0, resolvePhoto, scaleFactor = 1.0, vectorDoc = null }) {
     const metrics = global.SiteApi.calcRehabMetrics(reh);
     const dIdx = dayIndex != null ? Math.max(0, Math.min(6, Number(dayIndex))) : 0;
 
     if (mode === '0_50_100') {
-      return buildProgress050100Canvases(reh, resolvePhoto, scaleFactor, dIdx);
+      return buildProgress050100Canvases(reh, resolvePhoto, scaleFactor, dIdx, vectorDoc);
     }
     if (mode === 'stage') {
       const pct = Math.trunc(Number(stagePct));
@@ -1900,20 +1911,21 @@
         resolvePhoto,
         scaleFactor,
         isStage: true,
+        vectorDoc,
       });
     }
 
     const canvases = [];
     if (dayIndex == null) {
-      canvases.push(buildCoverCanvas(reh, scaleFactor));
-      canvases.push(buildRekapCanvas(reh, metrics, scaleFactor));
-      canvases.push(buildKurvaSCanvas(reh, metrics, scaleFactor));
-      canvases.push(...buildKemajuanCanvases(reh, metrics, scaleFactor));
+      canvases.push(buildCoverCanvas(reh, scaleFactor, vectorDoc));
+      canvases.push(buildRekapCanvas(reh, metrics, scaleFactor, vectorDoc));
+      canvases.push(buildKurvaSCanvas(reh, metrics, scaleFactor, vectorDoc));
+      canvases.push(...buildKemajuanCanvases(reh, metrics, scaleFactor, vectorDoc));
     }
     const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
     const baseLabels = (reh.photoLabels && reh.photoLabels.length) ? reh.photoLabels : Array.from({ length: 6 }, (_, k) => `Dokumentasi Foto ${k + 1}`);
     for (const i of indices) {
-      canvases.push(buildDailyCanvas(reh, i, scaleFactor));
+      canvases.push(buildDailyCanvas(reh, i, scaleFactor, vectorDoc));
       const slots = baseLabels.map((lbl, idx) => ({ label: lbl, slotId: `rehab_H${i + 1}_${idx + 1}` }));
       const docPages = await buildPortraitPhotoPages(reh, {
         title: 'DOKUMENTASI PEKERJAAN',
@@ -1922,10 +1934,19 @@
         resolvePhoto,
         scaleFactor,
         isStage: false,
+        vectorDoc,
       });
       canvases.push(...docPages);
     }
     return canvases;
+  }
+
+  /** Bangun Blob True Vector PDF 1.4 Rehabilitasi (semua teks/tabel/Kurva S vektor + foto HD langsung) — PRD G7 */
+  async function buildRehabPdfVectorBlob(reh, { mode = 'weekly', dayIndex = null, stagePct = 0, resolvePhoto, quality = 0.94, scaleFactor = 1.0, maxBytes = null }) {
+    const vectorDoc = new global.SitePdfVector.PdfVectorDocument();
+    await buildRehabPdfCanvases(reh, { mode, dayIndex, stagePct, resolvePhoto, scaleFactor, vectorDoc });
+    const blob = vectorDoc.buildBlob({ quality, scaleFactor, maxBytes });
+    return { blob, pageCount: vectorDoc.pages.length };
   }
 
   /** Render HTML cetak langsung dari kanvas halaman (100% persis PDF, otomatis hormati Landscape & Portrait!) */
@@ -1992,6 +2013,7 @@
   global.SiteRehabExport = {
     rehabFilename,
     buildRehabPdfCanvases,
+    buildRehabPdfVectorBlob,
     buildRehabXlsxBlob,
     buildPrintHtmlFromCanvases,
     buildKurvaSSvgHtml,

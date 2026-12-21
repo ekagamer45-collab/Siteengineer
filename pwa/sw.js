@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sitereport-pwa-v8';
+const CACHE_NAME = 'sitereport-pwa-v9';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const SHELL_ASSETS = [
   './api.js',
   './photo.js',
   './camera.js',
+  './pdf_vector.js',
   './rehab_export.js',
   './export.js',
   './send_report.js',
