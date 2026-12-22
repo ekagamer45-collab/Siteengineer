@@ -161,17 +161,21 @@
     return isIos && !isStandalone && !state.bannerDismissed;
   }
 
-  /** Simpan lokal + commit undo pasca-mutasi + auto-sync Cloud debounce */
+  /** Simpan lokal (debounced agar tidak blokir main thread) + commit undo pasca-mutasi + auto-sync Cloud debounce */
   function scheduleCloudAutoSave({ commitUndo = false, coalesceMs = 0 } = {}) {
     if (commitUndo) client.commitUndoSnapshot({ coalesceMs });
-    client.saveUserWorkspaceToIdb();
+    if (typeof client.saveUserWorkspaceToIdbDebounced === 'function') {
+      client.saveUserWorkspaceToIdbDebounced(450);
+    } else {
+      client.saveUserWorkspaceToIdb();
+    }
     clearTimeout(state.syncDebounceTimer);
     if (client.activeEditingSubmission) return;
     state.syncDebounceTimer = setTimeout(() => {
       if (client.currentUser && !client.activeEditingSubmission && navigator.onLine) {
         client.pushWorkspaceToCloud({ uploadPendingDrive: true }).catch(() => {});
       }
-    }, 900);
+    }, 1200);
   }
 
   function getPhotoEntry(scope, slotId) {
@@ -185,6 +189,103 @@
     if (entry.hdDataUrl) return entry.hdDataUrl;
     if (entry.thumbBase64) return `data:image/jpeg;base64,${entry.thumbBase64}`;
     return '';
+  }
+
+  // PRD G15: Cache Object URL (blob:) terukur maks 200 entri untuk grid foto agar innerHTML ringan (~55 byte vs ~500KB) & hemat GPU RAM
+  const _blobUrlCache = new Map();
+  function dataUrlToCachedBlobUrl(cacheKey, dataUrl) {
+    if (!dataUrl || typeof dataUrl !== 'string') return '';
+    if (!dataUrl.startsWith('data:')) return dataUrl;
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || typeof Blob === 'undefined') {
+      return dataUrl;
+    }
+    if (_blobUrlCache.has(cacheKey)) {
+      const hit = _blobUrlCache.get(cacheKey);
+      _blobUrlCache.delete(cacheKey);
+      _blobUrlCache.set(cacheKey, hit);
+      return hit;
+    }
+    try {
+      const comma = dataUrl.indexOf(',');
+      if (comma <= 0) return dataUrl;
+      const mimeMatch = /^data:([^;]+);base64$/i.exec(dataUrl.slice(0, comma));
+      const mime = (mimeMatch && mimeMatch[1]) || 'image/jpeg';
+      const bin = atob(dataUrl.slice(comma + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      _blobUrlCache.set(cacheKey, blobUrl);
+      while (_blobUrlCache.size > 200) {
+        const oldest = _blobUrlCache.entries().next().value;
+        _blobUrlCache.delete(oldest[0]);
+        try { URL.revokeObjectURL(oldest[1]); } catch (_) {}
+      }
+      return blobUrl;
+    } catch (_) {
+      return dataUrl;
+    }
+  }
+
+  /**
+   * PRD G15: Sumber tampilan kartu grid yang ringan & tajam (hemat ~18x GPU RAM):
+   * - Memakai thumbnail tajam 480px (>= 6000 char) dalam bentuk cached Blob URL untuk kartu grid.
+   * - Jika thumbnail lama terlalu kecil atau belum ada, memakai HD via cached Blob URL (tetap ringan di DOM).
+   * - Preview fullscreen, modal detail, dan seluruh ekspor PDF/XLSX tetap memakai `photoSrc(entry)` (HD 2048px penuh).
+   */
+  function photoGridSrc(entry) {
+    if (!entry) return '';
+    const tag = `${entry.scope || ''}|${entry.slotId || ''}|${entry.fp || ''}|${entry.updatedAt || ''}`;
+    if (entry.thumbBase64 && entry.thumbBase64.length >= 6000) {
+      return dataUrlToCachedBlobUrl(`th|${tag}|${entry.thumbBase64.length}`, `data:image/jpeg;base64,${entry.thumbBase64}`);
+    }
+    if (entry.hdDataUrl) {
+      return dataUrlToCachedBlobUrl(`hd|${tag}|${entry.hdDataUrl.length}`, entry.hdDataUrl);
+    }
+    if (entry.thumbBase64) {
+      return dataUrlToCachedBlobUrl(`th|${tag}|${entry.thumbBase64.length}`, `data:image/jpeg;base64,${entry.thumbBase64}`);
+    }
+    return '';
+  }
+
+  /** PRD G11: Resolve metadata GPS slot dari photoMeta[slotId], photoMeta[slotId.jpg], maupun properti entry foto agar status GPS tidak hilang */
+  function resolveSlotPhotoMeta(metaMap, slotId, entry = null) {
+    const raw = (metaMap && (metaMap[slotId] || metaMap[`${slotId}.jpg`] || metaMap[`${slotId}.png`])) || null;
+    if (raw && (raw.hasGps === true || (raw.lat != null && raw.lng != null))) {
+      return { ...raw, hasGps: true };
+    }
+    if (entry && (entry.hasGps === true || (entry.lat != null && entry.lng != null))) {
+      return {
+        hasGps: true,
+        ...(entry.lat != null ? { lat: entry.lat } : {}),
+        ...(entry.lng != null ? { lng: entry.lng } : {}),
+        ...(entry.address ? { address: entry.address } : {}),
+      };
+    }
+    return raw;
+  }
+
+  /** PRD G9: Buka penampil foto layar penuh dengan auto-upgrade HD dari Google Drive + simpan ke IndexedDB */
+  function openSlotFullscreenWithHd({ scope, slotId, title, targetMetaMap, onChanged }) {
+    const entry = getPhotoEntry(scope, slotId);
+    const src = photoSrc(entry);
+    if (!entry || !src || !global.SiteSend || !global.SiteSend.openFullscreenPhotoModal) return false;
+    const isFreshHd = Boolean(entry.hdDataUrl && entry.hdDataUrl.length >= 30000);
+    const meta = resolveSlotPhotoMeta(targetMetaMap, slotId, entry);
+    global.SiteSend.openFullscreenPhotoModal({
+      modalRoot,
+      client,
+      items: [{
+        src,
+        title: title || slotId,
+        gpsMeta: meta,
+        driveId: entry.driveId || '',
+        _hdLoaded: isFreshHd,
+        loadHd: !isFreshHd ? () => client.ensurePhotoHd(scope, slotId) : null,
+        onHdLoaded: () => updateSlotThumbInPlace(getPhotoEntry(scope, slotId)),
+      }],
+      onDelete: () => deleteSinglePhotoWithUndo({ scope, slotId, targetMetaMap, label: title || slotId, onChanged }),
+    });
+    return true;
   }
 
   function getActiveCustomProgram() {
@@ -224,13 +325,15 @@
     const d = (rev.days && rev.days[dayIdx]) || {};
     const slots = activeRevitSlotsForDay(dayIdx, rev);
     let foto = 0;
+    let gpsCount = 0;
     let nonGps = 0;
     for (const s of slots) {
       const entry = getPhotoEntry(scope, s.id);
       if (entry) {
         foto++;
-        const meta = rev.photoMeta && rev.photoMeta[s.id];
-        if (!meta || !meta.hasGps) nonGps++;
+        const meta = resolveSlotPhotoMeta(rev.photoMeta, s.id, entry);
+        if (meta && meta.hasGps) gpsCount++;
+        else nonGps++;
       }
     }
     const actCount = (d.acts || []).filter((a) => (a.text || '').trim()).length;
@@ -239,8 +342,8 @@
     if (actCount === 0) warnings.push('belum ada kegiatan');
     if (workerCount === 0) warnings.push('pekerja nol');
     if (slots.length > 0 && foto < slots.length) warnings.push(`foto ${foto}/${slots.length}`);
-    if (nonGps > 0) warnings.push(`${nonGps} tanpa GPS`);
-    return { foto, nonGps, slotTotal: slots.length, actCount, workerCount, warnings };
+    if (foto > 0) warnings.push(`${gpsCount} GPS • ${nonGps} non-GPS`);
+    return { foto, gpsCount, nonGps, slotTotal: slots.length, actCount, workerCount, warnings };
   }
 
   function countPhotosInScope(scope, prefix = '') {
@@ -286,6 +389,7 @@
     const fileName = `${slotId}.jpg`;
     const mKey = photoManifestKey(scope, fileName);
     const ts = captureTime instanceof Date ? captureTime : new Date();
+    const hasGpsFix = Boolean(withGps && gps && gps.lat != null && gps.lng != null);
 
     // Commit snapshot sebelum menimpa jika belum ada, lalu pasca-mutasi agar Undo mengembalikan tepat ke sebelumnya
     client.commitUndoSnapshot();
@@ -297,14 +401,16 @@
       thumbBase64: out.thumbBase64,
       driveId: '',
       fp: `${out.byteLength}_${Date.now()}`,
+      hasGps: hasGpsFix,
+      ...(hasGpsFix ? { lat: gps.lat, lng: gps.lng, address: address || '' } : {}),
       updatedAt: toLocalIsoString(ts),
       deleted: false,
     };
 
     if (targetMetaMap) {
       targetMetaMap[slotId] = {
-        hasGps: Boolean(withGps && gps),
-        ...(gps ? { lat: gps.lat, lng: gps.lng, accuracy: gps.accuracy } : {}),
+        hasGps: hasGpsFix,
+        ...(hasGpsFix ? { lat: gps.lat, lng: gps.lng, accuracy: gps.accuracy } : {}),
         ...(address ? { address } : {}),
         time: toLocalIsoString(ts),
       };
@@ -313,32 +419,91 @@
     client.commitUndoSnapshot();
     await client.saveUserWorkspaceToIdb();
     if (onDone) onDone();
-    showToast('Foto tersimpan! Menyinkronkan ke Cloud...');
+    showToast(hasGpsFix ? 'Foto HD + GPS tersimpan! Menyinkronkan ke Cloud...' : 'Foto HD tersimpan! Menyinkronkan ke Cloud...');
     scheduleCloudAutoSave();
   }
 
-  let _hdHydrateRenderTimer = null;
+  let _hdHydrateDebounce = null;
+  let _hdHydrateBusy = false;
+
+  function getActiveHydrationTarget() {
+    const customCp = getActiveCustomProgram();
+    if (state.view === 'revit') {
+      const isC = Boolean(customCp && customCp.templateType === 'revitalisasi');
+      const rev = isC ? customCp.revitalisasiData : client.workspace.revitalisasi;
+      const scope = isC ? `custom/${customCp.id}` : 'revit';
+      const slots = activeRevitSlotsForDay(state.revitDayIdx, rev).map((s) => s.id);
+      return { scope, slotIds: slots };
+    }
+    if (state.view === 'rehab') {
+      const isC = Boolean(customCp && customCp.templateType === 'rehabilitasi');
+      const reh = isC ? customCp.rehabilitasiData : client.workspace.rehabilitasi;
+      const scope = isC ? `custom/${customCp.id}` : 'rehab';
+      if (state.rehabTab === 'progres') return { scope, slotIds: null };
+      const slots = (reh.photoLabels || []).map((_, idx) => `rehab_H${state.rehabDayIdx + 1}_${idx + 1}`);
+      return { scope, slotIds: slots };
+    }
+    if (state.view === 'daily_doc') {
+      const pg = client.workspace.dailyDoc && client.workspace.dailyDoc.pages && client.workspace.dailyDoc.pages[state.dailyPageIdx];
+      return { scope: 'daily_doc', slotIds: pg ? (pg.slots || []).map((s) => s.slotId) : null };
+    }
+    if (state.view === 'p050100') {
+      const pg = client.workspace.progress050100 && client.workspace.progress050100.pages && client.workspace.progress050100.pages[state.p050PageIdx];
+      const ids = [];
+      if (pg && Array.isArray(pg.titiks)) {
+        for (const t of pg.titiks) ids.push(t.slotCol1, t.slotCol2, t.slotCol3);
+      }
+      return { scope: 'p050100', slotIds: ids.length ? ids : null };
+    }
+    if (state.view === 'custom' && customCp) {
+      return { scope: `custom/${customCp.id}`, slotIds: null };
+    }
+    return { scope: null, slotIds: null };
+  }
+
+  /** PRD G15: Ganti src thumbnail slot secara in-place di DOM tanpa full-page render (anti scroll jump & anti lag) */
+  function updateSlotThumbInPlace(entry) {
+    if (!entry || !entry.slotId || !rootEl) return;
+    const nextSrc = photoGridSrc(entry);
+    if (!nextSrc) return;
+    const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+      ? CSS.escape(entry.slotId)
+      : String(entry.slotId).replace(/"/g, '\\"');
+    const thumbEl = rootEl.querySelector(`[data-open-thumb="${escId}"]`);
+    if (!thumbEl) return;
+    const img = thumbEl.querySelector('img');
+    if (img && img.src !== nextSrc) img.src = nextSrc;
+  }
+
   function kickBackgroundHdHydration() {
     if (!client.currentUser || client.isAdmin(client.currentUser)) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    client.hydrateMissingHdPhotos({
-      concurrency: 2,
-      onPhotoHydrated: () => {
-        clearTimeout(_hdHydrateRenderTimer);
-        _hdHydrateRenderTimer = setTimeout(() => {
-          const activeTag = document.activeElement && document.activeElement.tagName;
-          const typing = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
-          const modalOpen = Boolean(modalRoot && modalRoot.innerHTML.trim());
-          if (!typing && !modalOpen) render();
-        }, 450);
-      },
-    }).catch(() => {});
+    clearTimeout(_hdHydrateDebounce);
+    _hdHydrateDebounce = setTimeout(async () => {
+      if (_hdHydrateBusy) return;
+      _hdHydrateBusy = true;
+      try {
+        const target = getActiveHydrationTarget();
+        await client.hydrateMissingHdPhotos({
+          scope: target.scope,
+          slotIds: target.slotIds,
+          maxItems: 12,
+          concurrency: 2,
+          onPhotoHydrated: (_mKey, entry) => updateSlotThumbInPlace(entry),
+        });
+      } catch (_) {
+      } finally {
+        _hdHydrateBusy = false;
+      }
+    }, 250);
   }
 
   async function pickAndSavePhoto({ scope, slotId, aspect = 16 / 9, initialRotation = 0, label, projectTitle, targetMetaMap, onDone, withGps = false, sourceMode = null }) {
     const targetAspect = Number(aspect) > 0 ? Number(aspect) : 16 / 9;
     const useNativeCamera = sourceMode ? (sourceMode === 'camera') : Boolean(withGps);
     const input = useNativeCamera ? cameraInput : galleryInput;
+    // PRD G11: Panaskan sinyal GPS sejak tombol Kamera + GPS diketuk agar langsung terkunci saat kembali dari kamera
+    const preGpsPromise = withGps ? getCurrentGpsPosition(9000) : null;
     input.value = '';
     input.onchange = async () => {
       const file = input.files && input.files[0];
@@ -355,6 +520,7 @@
       showBlockingBusy('Memuat Pratinjau Foto HD...', 'Menyiapkan editor crop & GPS Map Camera...');
       try {
         const { img } = await global.SitePhoto.loadImageFromFile(file);
+        const warmGps = withGps && global.SitePhoto.getCachedGpsPosition ? global.SitePhoto.getCachedGpsPosition(180000) : null;
         closeModal();
         if (global.SiteCamera && global.SiteCamera.openPhotoReviewModal) {
           global.SiteCamera.openPhotoReviewModal({
@@ -363,6 +529,8 @@
             slotLabel: label,
             projectTitle,
             withGps,
+            gps: warmGps,
+            gpsPromise: preGpsPromise,
             initialAspect: targetAspect,
             initialRotation,
             captureTime: new Date(),
@@ -427,8 +595,8 @@
     const targetAspect = Number(aspect) > 0 ? Number(aspect) : 16 / 9;
     const entry = getPhotoEntry(scope, slotId);
     let curSrc = photoSrc(entry);
-    const meta = targetMetaMap && targetMetaMap[slotId];
-    const hasHd = Boolean(entry && entry.hdDataUrl && entry.hdDataUrl.length > 16000);
+    const meta = resolveSlotPhotoMeta(targetMetaMap, slotId, entry);
+    const hasHd = Boolean(entry && entry.hdDataUrl && entry.hdDataUrl.length >= 30000);
     const needsAutoHd = Boolean(entry && !hasHd && (entry.driveId || entry.thumbBase64));
 
     modalRoot.innerHTML = `
@@ -716,27 +884,45 @@
     }
   }
 
-  /** Period Switcher Seragam (C1: < | Ganti Tgl | > + Rentang Tanggal ID + Chip Arsip) */
+  /** Period Switcher Seragam & Mobile-Safe (PRD G12: tombol Minggu Lalu & Minggu Depan utuh + Riwayat Minggu jelas) */
   function renderPeriodSwitcherBar({ moduleType, labelText, rangeText, currentDateValue, savedList, weekInputId = null, weekValue = null, accent = '#0B3C7D' }) {
     const list = savedList || client.listSavedPeriods(moduleType);
+    const isWeekly = Boolean(weekInputId);
     return `
       <div class="card stack" style="padding:12px;gap:8px;border-left:4px solid ${accent}">
-        <div class="row-between">
+        <div class="row-between" style="gap:6px">
           <strong style="font-size:13px;color:${accent}">${ico('calendar', 15)} ${esc(labelText)}</strong>
-          <span class="badge badge-info">${esc(rangeText)}</span>
+          <span class="badge badge-info" style="flex-shrink:0">${esc(rangeText)}</span>
         </div>
-        <div class="row" style="gap:6px">
-          <button type="button" id="per-prev" class="btn btn-outline btn-sm" title="Periode Sebelumnya">${ico('chevLeft', 16)}</button>
-          ${weekInputId ? `<input id="${weekInputId}" type="number" min="1" max="52" class="input" style="width:74px;min-height:38px;padding:6px 8px;text-align:center;font-weight:700" value="${esc(weekValue)}" title="Minggu ke-" />` : ''}
-          <input id="per-date" type="date" class="input" style="flex:1;min-height:38px;padding:6px 10px" value="${esc(currentDateValue)}" />
-          <button type="button" id="per-next" class="btn btn-outline btn-sm" title="Periode Berikutnya">${ico('chevRight', 16)}</button>
-        </div>
+        ${isWeekly ? `
+          <div class="row" style="gap:6px;align-items:center">
+            <button type="button" id="per-prev" class="btn btn-outline btn-sm" style="flex:1;min-width:0;padding:6px 8px;font-size:12px" title="Mundur ke Minggu Sebelumnya">${ico('chevLeft', 15)} Lalu</button>
+            <div class="row" style="gap:4px;flex-shrink:0;align-items:center">
+              <span class="muted" style="font-size:11.5px;font-weight:700">Mgg</span>
+              <input id="${weekInputId}" type="number" min="1" max="52" class="input" style="width:58px;min-height:36px;padding:4px 6px;text-align:center;font-weight:800" value="${esc(weekValue)}" title="Minggu ke-" />
+            </div>
+            <button type="button" id="per-next" class="btn btn-outline btn-sm" style="flex:1;min-width:0;padding:6px 8px;font-size:12px" title="Maju ke Minggu Berikutnya">Depan ${ico('chevRight', 15)}</button>
+          </div>
+          <div class="row" style="gap:8px;align-items:center">
+            <span class="muted" style="font-size:11.5px;font-weight:600;white-space:nowrap">Mulai (Senin):</span>
+            <input id="per-date" type="date" class="input" style="flex:1;min-width:0;min-height:36px;padding:5px 8px" value="${esc(currentDateValue)}" />
+          </div>
+        ` : `
+          <div class="row" style="gap:6px;align-items:center">
+            <button type="button" id="per-prev" class="btn btn-outline btn-sm" style="flex-shrink:0;padding:6px 9px" title="Hari Sebelumnya">${ico('chevLeft', 16)}</button>
+            <input id="per-date" type="date" class="input" style="flex:1;min-width:0;min-height:36px;padding:5px 8px" value="${esc(currentDateValue)}" />
+            <button type="button" id="per-next" class="btn btn-outline btn-sm" style="flex-shrink:0;padding:6px 9px" title="Hari Berikutnya">${ico('chevRight', 16)}</button>
+          </div>
+        `}
         ${list.length > 0 ? `
-          <div class="period-strip">
-            ${list.map((p) => `
-              <button type="button" class="period-pill ${p.isCurrent ? 'active' : ''}" data-period-key="${esc(p.key)}" data-period-week="${p.week}">
-                ${esc(p.label)} • ${p.photoCount} foto
-              </button>`).join('')}
+          <div class="stack" style="gap:4px">
+            <div class="muted" style="font-size:11px;font-weight:700">${isWeekly ? 'Riwayat Minggu Dipilih (geser ↔ untuk pindah minggu):' : 'Riwayat Tanggal Dipilih (geser ↔):'}</div>
+            <div class="period-strip">
+              ${list.map((p) => `
+                <button type="button" class="period-pill ${p.isCurrent ? 'active' : ''}" data-period-key="${esc(p.key)}" data-period-week="${p.week}">
+                  ${esc(p.label)} • ${p.photoCount} foto
+                </button>`).join('')}
+            </div>
           </div>` : ''}
       </div>`;
   }
@@ -1479,7 +1665,7 @@
     const ttdKPrev = ttdKMode === 'custom' ? ttdKCustom : (ttdKMode === 'default' && global.SiteIcons ? global.SiteIcons.DEFAULT_KETUA_SIG_DATA_URL : '');
     const ttdPPrev = ttdPMode === 'custom' ? ttdPCustom : (ttdPMode === 'default' && global.SiteIcons ? global.SiteIcons.DEFAULT_PENGAWAS_SIG_URL : '');
 
-    // 7-day overview chips with color status & quick export
+    // 7-day overview chips with color status, rincian GPS vs Non-GPS (PRD G11) & quick export
     const stripHtml = Array.from({ length: 7 }, (_, i) => {
       const dt = addDays(mulai, i);
       const s = revitDaySummary(i, rev, scope);
@@ -1489,7 +1675,8 @@
           <button type="button" class="day-chip-main" data-day="${i}">
             <div class="day-chip-title">${HARI_NAMA[i]} (H${i + 1})</div>
             <div class="day-chip-sub">${formatShortDateId(dt)} • ${s.foto}/${s.slotTotal} foto</div>
-            <div class="day-chip-sub">${s.workerCount} org • ${s.actCount} keg${s.nonGps ? ` • !${s.nonGps} non-GPS` : ''}</div>
+            <div class="day-chip-sub">${s.workerCount} org • ${s.actCount} keg</div>
+            <div class="day-chip-sub" style="font-weight:700">${s.foto > 0 ? `GPS: ${s.gpsCount} • Non-GPS: ${s.nonGps}` : 'GPS: 0 • Non-GPS: 0'}</div>
           </button>
           <button type="button" class="day-chip-exp" data-day-exp="${i}" title="Ekspor ${HARI_NAMA[i]}">${ico('download', 13)}</button>
         </div>`;
@@ -1515,12 +1702,12 @@
           <div class="slot-grid">
             ${rSlots.map((s) => {
               const entry = getPhotoEntry(scope, s.id);
-              const src = photoSrc(entry);
-              const meta = rev.photoMeta && rev.photoMeta[s.id];
+              const src = photoGridSrc(entry);
+              const meta = resolveSlotPhotoMeta(rev.photoMeta, s.id, entry);
               return `
                 <div class="slot-card ${entry ? 'filled' : ''}" data-slot-id="${esc(s.id)}">
                   <div class="slot-thumb" data-open-thumb="${esc(s.id)}">
-                    ${src ? `<img src="${src}" alt="${esc(s.label)}" />` : `<div class="slot-empty">${ico('camera', 22)}<div>Ketuk foto<br/><strong>${esc(s.id)}</strong></div></div>`}
+                    ${src ? `<img src="${src}" alt="${esc(s.label)}" loading="lazy" decoding="async" />` : `<div class="slot-empty">${ico('camera', 22)}<div>Ketuk foto<br/><strong>${esc(s.id)}</strong></div></div>`}
                     ${entry ? (meta && meta.hasGps ? `<span class="slot-gps-tag">GPS</span>` : `<span class="slot-gps-tag tag-nogps">Tanpa GPS</span>`) : ''}
                     ${entry ? `<button type="button" class="slot-del-x" data-qdel-slot="${esc(s.id)}" title="Hapus Foto">✕</button>` : ''}
                   </div>
@@ -1754,6 +1941,7 @@
               <input id="rev-allow-gal" type="checkbox" ${rev.allowGallery !== false ? 'checked' : ''} style="width:20px;height:20px" />
               <span><strong>Izinkan pilih foto dari galeri</strong> (matikan untuk mewajibkan kamera GPS)</span>
             </label>
+            <button id="btn-save-revit-identity" type="button" class="btn btn-primary btn-block">${ico('check', 16)} Perbarui Identitas Proyek</button>
           </div>
 
           <div class="card stack">
@@ -1790,16 +1978,16 @@
     const swOpts = { autoWeekDelta: true, revTarget: rev, photoScope: scope, archiveBucket };
     rootEl.querySelector('#per-prev').onclick = () => {
       client.switchRevitWeek(rev.minggu, addDays(mulai, -7), swOpts);
-      scheduleCloudAutoSave(); render();
+      scheduleCloudAutoSave(); render(); kickBackgroundHdHydration();
     };
     rootEl.querySelector('#per-next').onclick = () => {
       client.switchRevitWeek(rev.minggu, addDays(mulai, 7), swOpts);
-      scheduleCloudAutoSave(); render();
+      scheduleCloudAutoSave(); render(); kickBackgroundHdHydration();
     };
     rootEl.querySelector('#per-date').onchange = (e) => {
       if (!e.target.value) return;
       client.switchRevitWeek(rev.minggu, e.target.value, swOpts);
-      scheduleCloudAutoSave(); render();
+      scheduleCloudAutoSave(); render(); kickBackgroundHdHydration();
     };
     rootEl.querySelector('#rev-minggu').onchange = (e) => {
       client.switchRevitWeek(Math.max(1, Number(e.target.value || 1)), rev.mulai, { ...swOpts, autoWeekDelta: false });
@@ -1808,7 +1996,7 @@
     rootEl.querySelectorAll('[data-period-key]').forEach((b) => {
       b.onclick = () => {
         client.switchRevitWeek(Number(b.getAttribute('data-period-week') || 1), b.getAttribute('data-period-key'), { ...swOpts, autoWeekDelta: false });
-        scheduleCloudAutoSave(); render();
+        scheduleCloudAutoSave(); render(); kickBackgroundHdHydration();
       };
     });
 
@@ -1874,15 +2062,14 @@
           const slotId = el.getAttribute('data-open-thumb');
           const slotObj = slots.find((x) => x.id === slotId);
           if (!slotObj) return;
-          const entry = getPhotoEntry(scope, slotId);
-          const src = photoSrc(entry);
           rev.photoMeta = rev.photoMeta || {};
-          if (entry && src && global.SiteSend && global.SiteSend.openFullscreenPhotoModal) {
-            global.SiteSend.openFullscreenPhotoModal({
-              modalRoot, src, title: `${HARI_NAMA[dIdx]} • ${slotObj.label}`, gpsMeta: rev.photoMeta[slotId],
-              onDelete: () => deleteSinglePhotoWithUndo({ scope, slotId, targetMetaMap: rev.photoMeta, label: slotObj.label, onChanged: render }),
-            });
-          } else {
+          if (!openSlotFullscreenWithHd({
+            scope,
+            slotId,
+            title: `${HARI_NAMA[dIdx]} • ${slotObj.label}`,
+            targetMetaMap: rev.photoMeta,
+            onChanged: render,
+          })) {
             openPhotoActionModal({
               scope, slotId: slotObj.id, aspect: slotObj.aspect,
               label: `${HARI_NAMA[dIdx]} • ${slotObj.label}`, projectTitle: rev.school || 'Revitalisasi',
@@ -2098,6 +2285,16 @@
       rootEl.querySelector('#btn-ttd-ketua').onclick = () => global.SiteModals.openSignatureModal({ modalRoot, client, isKetua: true, revTarget: rev, scope, onSaved: () => { scheduleCloudAutoSave(); render(); }, onToast: showToast });
       rootEl.querySelector('#btn-ttd-pengawas').onclick = () => global.SiteModals.openSignatureModal({ modalRoot, client, isKetua: false, revTarget: rev, scope, onSaved: () => { scheduleCloudAutoSave(); render(); }, onToast: showToast });
 
+      const applyRevitIdentityFields = () => {
+        rev.school = rootEl.querySelector('#rev-school').value.trim();
+        rev.npsn = rootEl.querySelector('#rev-npsn').value.trim();
+        rev.bulan = Math.max(1, Number(rootEl.querySelector('#rev-bulan').value || 1));
+        rev.kab = rootEl.querySelector('#rev-kab').value.trim();
+        rev.prov = rootEl.querySelector('#rev-prov').value.trim();
+        rev.ketua = rootEl.querySelector('#rev-ketua').value.trim();
+        rev.pengawas = rootEl.querySelector('#rev-pengawas').value.trim();
+        rev.allowGallery = rootEl.querySelector('#rev-allow-gal').checked;
+      };
       const bindField = (sel, key, isNum = false) => {
         rootEl.querySelector(sel).onchange = (e) => {
           rev[key] = isNum ? Math.max(1, Number(e.target.value || 1)) : e.target.value;
@@ -2112,6 +2309,15 @@
       bindField('#rev-ketua', 'ketua');
       bindField('#rev-pengawas', 'pengawas');
       rootEl.querySelector('#rev-allow-gal').onchange = (e) => { rev.allowGallery = e.target.checked; scheduleCloudAutoSave({ commitUndo: true }); };
+      const saveRevIdBtn = rootEl.querySelector('#btn-save-revit-identity');
+      if (saveRevIdBtn) {
+        saveRevIdBtn.onclick = () => {
+          applyRevitIdentityFields();
+          scheduleCloudAutoSave({ commitUndo: true });
+          render();
+          showToast(`Identitas proyek "${rev.school || 'Revitalisasi'}" berhasil diperbarui!`);
+        };
+      }
 
       // Backup ZIP (Android-kompatibel!) & Restore ZIP/JSON dengan pratinjau konfirmasi
       rootEl.querySelector('#btn-backup-zip').onclick = () => {
@@ -2236,13 +2442,22 @@
     const dailySlots = (reh.photoLabels || []).map((lbl, idx) => ({ id: `rehab_H${dIdx + 1}_${idx + 1}`, label: lbl, idx }));
     const stageSlots = (curStage.photoLabels || []).map((lbl, idx) => ({ id: rehabStageSlotId(curStage, idx), label: lbl, idx }));
 
-    // 7-day cards (amber Libur / green 6/6 / blue default + quick export)
+    // 7-day cards (amber Libur / green 6/6 / blue default + GPS vs Non-GPS count PRD G11 + quick export)
     const stripHtml = Array.from({ length: 7 }, (_, i) => {
       const dt = addDays(mulai, i);
       const ddDay = reh.days[i] || {};
-      const fc = countPhotosInScope(scope, `rehab_H${i + 1}_`);
-      const wc = (ddDay.workers || []).reduce((s, w) => s + Number(w.count || 0), 0);
       const totalLbl = (reh.photoLabels || []).length || 6;
+      let fc = 0, gpsCnt = 0, nonGpsCnt = 0;
+      for (let k = 0; k < totalLbl; k++) {
+        const sid = `rehab_H${i + 1}_${k + 1}`;
+        const ent = getPhotoEntry(scope, sid);
+        if (ent) {
+          fc++;
+          const m = resolveSlotPhotoMeta(reh.photoMeta, sid, ent);
+          if (m && m.hasGps) gpsCnt++; else nonGpsCnt++;
+        }
+      }
+      const wc = (ddDay.workers || []).reduce((s, w) => s + Number(w.count || 0), 0);
       const stCls = ddDay.isLibur ? 'day-warn' : (fc >= totalLbl ? 'day-ok' : '');
       return `
         <div class="day-chip-wrap ${i === dIdx ? 'active' : ''} ${stCls}">
@@ -2250,6 +2465,7 @@
             <div class="day-chip-title">${HARI_NAMA[i]} ${ddDay.isLibur ? '(Libur)' : `(H${i + 1})`}</div>
             <div class="day-chip-sub">${formatShortDateId(dt)} • ${fc}/${totalLbl} foto</div>
             <div class="day-chip-sub">${wc} org • ${(ddDay.activities || []).length} keg</div>
+            <div class="day-chip-sub" style="font-weight:700">GPS: ${gpsCnt} • Non-GPS: ${nonGpsCnt}</div>
           </button>
           <button type="button" class="day-chip-exp" data-reh-day-exp="${i}" title="Ekspor ${HARI_NAMA[i]}">${ico('download', 13)}</button>
         </div>`;
@@ -2257,12 +2473,12 @@
 
     const renderSlotCard = (s, editableIdxAttr) => {
       const entry = getPhotoEntry(scope, s.id);
-      const src = photoSrc(entry);
-      const meta = reh.photoMeta && reh.photoMeta[s.id];
+      const src = photoGridSrc(entry);
+      const meta = resolveSlotPhotoMeta(reh.photoMeta, s.id, entry);
       return `
         <div class="slot-card ${entry ? 'filled' : ''}" data-slot-id="${esc(s.id)}">
           <div class="slot-thumb" data-open-thumb="${esc(s.id)}" data-open-lbl="${esc(s.label)}">
-            ${src ? `<img src="${src}" alt="${esc(s.label)}" />` : `<div class="slot-empty">${ico('camera', 22)}<div>Ketuk foto<br/><strong>${esc(s.id)}</strong></div></div>`}
+            ${src ? `<img src="${src}" alt="${esc(s.label)}" loading="lazy" decoding="async" />` : `<div class="slot-empty">${ico('camera', 22)}<div>Ketuk foto<br/><strong>${esc(s.id)}</strong></div></div>`}
             ${entry ? (meta && meta.hasGps ? `<span class="slot-gps-tag">GPS</span>` : `<span class="slot-gps-tag tag-nogps">Tanpa GPS</span>`) : ''}
             ${entry ? `<button type="button" class="slot-del-x" data-qdel-slot="${esc(s.id)}" data-qdel-lbl="${esc(s.label)}" title="Hapus Foto">✕</button>` : ''}
           </div>
@@ -2461,12 +2677,12 @@
                     <div class="slot-grid-3">
                       ${cols.map((c) => {
                         const entry = getPhotoEntry(scope, c.slotId);
-                        const src = photoSrc(entry);
-                        const meta = reh.photoMeta && reh.photoMeta[c.slotId];
+                        const src = photoGridSrc(entry);
+                        const meta = resolveSlotPhotoMeta(reh.photoMeta, c.slotId, entry);
                         return `
                           <div class="slot-card ${entry ? 'filled' : ''}" data-slot-id="${esc(c.slotId)}">
                             <div class="slot-thumb" data-open-thumb="${esc(c.slotId)}" data-open-lbl="${esc(`${lbl0} (${c.head})`)}">
-                              ${src ? `<img src="${src}" alt="${esc(c.head)}" />` : `<div class="slot-empty"><strong>${c.head}</strong></div>`}
+                              ${src ? `<img src="${src}" alt="${esc(c.head)}" loading="lazy" decoding="async" />` : `<div class="slot-empty"><strong>${c.head}</strong></div>`}
                               ${entry ? (meta && meta.hasGps ? `<span class="slot-gps-tag">GPS</span>` : `<span class="slot-gps-tag tag-nogps">Non-GPS</span>`) : ''}
                             </div>
                             <div class="slot-body" style="padding:5px">
@@ -2498,19 +2714,23 @@
               </div>
             </div>
             <div class="slot-grid">
-              ${stageSlots.map((s) => `
-                <div class="slot-card ${getPhotoEntry(scope, s.id) ? 'filled' : ''}" data-slot-id="${esc(s.id)}">
+              ${stageSlots.map((s) => {
+                const stEntry = getPhotoEntry(scope, s.id);
+                const stSrc = photoGridSrc(stEntry);
+                return `
+                <div class="slot-card ${stEntry ? 'filled' : ''}" data-slot-id="${esc(s.id)}">
                   <div class="slot-thumb" data-open-thumb="${esc(s.id)}" data-open-lbl="${esc(s.label)}">
-                    ${photoSrc(getPhotoEntry(scope, s.id)) ? `<img src="${photoSrc(getPhotoEntry(scope, s.id))}" alt="${esc(s.label)}" />` : `<div class="slot-empty">${ico('camera', 22)}<div>${esc(s.id)}</div></div>`}
+                    ${stSrc ? `<img src="${stSrc}" alt="${esc(s.label)}" loading="lazy" decoding="async" />` : `<div class="slot-empty">${ico('camera', 22)}<div>${esc(s.id)}</div></div>`}
                   </div>
                   <div class="slot-body">
                     <div class="row" style="gap:4px">
                       <input class="input" style="flex:1;min-height:34px;padding:4px 7px;font-size:12px" data-rstage-lbl="${s.idx}" value="${esc(s.label)}" />
                       ${stageSlots.length > 1 ? `<button type="button" class="btn btn-danger btn-sm" style="min-height:34px;padding:4px 7px" data-rstage-sdel="${s.idx}">✕</button>` : ''}
                     </div>
-                    <button type="button" class="btn btn-soft btn-sm btn-block" data-pick="${esc(s.id)}" data-pick-lbl="${esc(s.label)}">${getPhotoEntry(scope, s.id) ? 'Ganti Foto' : 'Ambil Foto'}</button>
+                    <button type="button" class="btn btn-soft btn-sm btn-block" data-pick="${esc(s.id)}" data-pick-lbl="${esc(s.label)}">${stEntry ? 'Ganti Foto' : 'Ambil Foto'}</button>
                   </div>
-                </div>`).join('')}
+                </div>`;
+              }).join('')}
             </div>
           `}
         ` : state.rehabTab === 'bobot' ? `
@@ -2605,6 +2825,7 @@
               <div class="field" style="flex:1"><label>Pengawas Lapangan</label><input id="spk-pl" class="input" value="${esc(reh.pengawasLapangan || '')}" /></div>
               <div class="field" style="flex:1"><label>Pelaksana Lapangan</label><input id="spk-pel" class="input" value="${esc(reh.pelaksanaLapangan || '')}" /></div>
             </div>
+            <button id="btn-save-rehab-spk" type="button" class="btn btn-primary btn-block">${ico('check', 16)} Perbarui Identitas SPK</button>
             <button id="btn-reset-rehab" class="btn btn-danger btn-block">${ico('reset', 15)} Reset Template Rehabilitasi ke Awal</button>
           </div>
         `}
@@ -2629,12 +2850,12 @@
     }
 
     const swOpts = { autoWeekDelta: true, rehTarget: reh, photoScope: scope, archiveBucket };
-    rootEl.querySelector('#per-prev').onclick = () => { client.switchRehabWeek(reh.minggu, addDays(mulai, -7), swOpts); scheduleCloudAutoSave(); render(); };
-    rootEl.querySelector('#per-next').onclick = () => { client.switchRehabWeek(reh.minggu, addDays(mulai, 7), swOpts); scheduleCloudAutoSave(); render(); };
-    rootEl.querySelector('#per-date').onchange = (e) => { if (e.target.value) { client.switchRehabWeek(reh.minggu, e.target.value, swOpts); scheduleCloudAutoSave(); render(); } };
+    rootEl.querySelector('#per-prev').onclick = () => { client.switchRehabWeek(reh.minggu, addDays(mulai, -7), swOpts); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); };
+    rootEl.querySelector('#per-next').onclick = () => { client.switchRehabWeek(reh.minggu, addDays(mulai, 7), swOpts); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); };
+    rootEl.querySelector('#per-date').onchange = (e) => { if (e.target.value) { client.switchRehabWeek(reh.minggu, e.target.value, swOpts); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); } };
     rootEl.querySelector('#reh-minggu').onchange = (e) => { client.switchRehabWeek(Math.max(1, Number(e.target.value || 1)), reh.mulai, { ...swOpts, autoWeekDelta: false }); scheduleCloudAutoSave(); render(); };
     rootEl.querySelectorAll('[data-period-key]').forEach((b) => {
-      b.onclick = () => { client.switchRehabWeek(Number(b.getAttribute('data-period-week') || 1), b.getAttribute('data-period-key'), { ...swOpts, autoWeekDelta: false }); scheduleCloudAutoSave(); render(); };
+      b.onclick = () => { client.switchRehabWeek(Number(b.getAttribute('data-period-week') || 1), b.getAttribute('data-period-key'), { ...swOpts, autoWeekDelta: false }); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); };
     });
     rootEl.querySelectorAll('[data-rhtab]').forEach((b) => { b.onclick = () => { state.rehabTab = b.getAttribute('data-rhtab'); render(); }; });
     rootEl.querySelectorAll('[data-day]').forEach((b) => { b.onclick = () => { state.rehabDayIdx = Number(b.getAttribute('data-day')); render(); }; });
@@ -2662,15 +2883,8 @@
         el.onclick = () => {
           const slotId = el.getAttribute('data-open-thumb');
           const lbl = el.getAttribute('data-open-lbl') || slotId;
-          const entry = getPhotoEntry(scope, slotId);
-          const src = photoSrc(entry);
           reh.photoMeta = reh.photoMeta || {};
-          if (entry && src && global.SiteSend && global.SiteSend.openFullscreenPhotoModal) {
-            global.SiteSend.openFullscreenPhotoModal({
-              modalRoot, src, title: lbl, gpsMeta: reh.photoMeta[slotId],
-              onDelete: () => deleteSinglePhotoWithUndo({ scope, slotId, targetMetaMap: reh.photoMeta, label: lbl, onChanged: render }),
-            });
-          } else {
+          if (!openSlotFullscreenWithHd({ scope, slotId, title: lbl, targetMetaMap: reh.photoMeta, onChanged: render })) {
             openPhotoActionModal({ scope, slotId, aspect: 1.5, label: lbl, projectTitle: reh.namaPekerjaan || 'Rehabilitasi', targetMetaMap: reh.photoMeta, onChanged: render });
           }
         };
@@ -2951,6 +3165,28 @@
       bindSpk('#spk-pptkn', 'pptkNip');
       bindSpk('#spk-pl', 'pengawasLapangan');
       bindSpk('#spk-pel', 'pelaksanaLapangan');
+      const saveSpkBtn = rootEl.querySelector('#btn-save-rehab-spk');
+      if (saveSpkBtn) {
+        saveSpkBtn.onclick = () => {
+          const spkPairs = [
+            ['#spk-inst', 'instansi'], ['#spk-nama', 'namaPekerjaan'], ['#spk-keg', 'kegiatanDokumentasi'],
+            ['#spk-lok', 'lokasi'], ['#spk-thn', 'tahun'], ['#spk-tmgg', 'totalMinggu', true],
+            ['#spk-no', 'nomorSpk'], ['#spk-tgl', 'tanggalSpk'], ['#spk-nilai', 'nilaiKontrak'],
+            ['#spk-pelaks', 'pelaksana'], ['#spk-waktu', 'waktuPelaksanaan'], ['#spk-kp', 'konsultanPengawas'],
+            ['#spk-kt', 'kontraktorPelaksana'], ['#spk-dirp', 'pengawasDirektur'], ['#spk-dirl', 'pelaksanaDirektur'],
+            ['#spk-ppkj', 'ppkJabatan'], ['#spk-ppk', 'ppkNama'], ['#spk-ppkn', 'ppkNip'],
+            ['#spk-pptkj', 'pptkJabatan'], ['#spk-pptk', 'pptkNama'], ['#spk-pptkn', 'pptkNip'],
+            ['#spk-pl', 'pengawasLapangan'], ['#spk-pel', 'pelaksanaLapangan'],
+          ];
+          for (const [sel, key, isNum] of spkPairs) {
+            const el = rootEl.querySelector(sel);
+            if (el) reh[key] = isNum ? Math.max(1, Number(el.value || 11)) : el.value;
+          }
+          scheduleCloudAutoSave({ commitUndo: true });
+          render();
+          showToast('Identitas SPK Rehabilitasi berhasil diperbarui!');
+        };
+      }
       rootEl.querySelector('#btn-reset-rehab').onclick = () => global.SiteSend.openResetTemplateModal({
         modalRoot, client, scope: 'rehab', customProgramId: isCustomReh ? customCp.id : null,
         onDone: () => { scheduleCloudAutoSave(); render(); showToast('Template Rehabilitasi direset.', 'warn', { actionLabel: 'UNDO', onAction: doUndoWithFeedback }); },
@@ -3007,12 +3243,12 @@
         <div class="slot-grid-3">
           ${page.slots.map((s, si) => {
             const entry = getPhotoEntry('daily_doc', s.slotId);
-            const src = photoSrc(entry);
-            const meta = dd.photoMeta && dd.photoMeta[s.slotId];
+            const src = photoGridSrc(entry);
+            const meta = resolveSlotPhotoMeta(dd.photoMeta, s.slotId, entry);
             return `
               <div class="slot-card ${entry ? 'filled' : ''}" data-slot-id="${esc(s.slotId)}">
                 <div class="slot-thumb slot-thumb-16x9" data-open-thumb="${esc(s.slotId)}">
-                  ${src ? `<img src="${src}" alt="Foto ${si + 1}" />` : `<div class="slot-empty">${ico('camera', 18)}<div>Foto ${si + 1}</div></div>`}
+                  ${src ? `<img src="${src}" alt="Foto ${si + 1}" loading="lazy" decoding="async" />` : `<div class="slot-empty">${ico('camera', 18)}<div>Foto ${si + 1}</div></div>`}
                   ${entry ? (meta && meta.hasGps ? `<span class="slot-gps-tag">GPS</span>` : `<span class="slot-gps-tag tag-nogps">Non-GPS</span>`) : ''}
                   ${entry ? `<button type="button" class="slot-del-x" data-qdel-slot="${esc(s.slotId)}" title="Hapus">✕</button>` : ''}
                 </div>
@@ -3057,10 +3293,10 @@
       };
     };
 
-    rootEl.querySelector('#per-prev').onclick = () => { client.switchDailyDocDate(addDays(curDt, -1)); scheduleCloudAutoSave(); render(); };
-    rootEl.querySelector('#per-next').onclick = () => { client.switchDailyDocDate(addDays(curDt, 1)); scheduleCloudAutoSave(); render(); };
-    rootEl.querySelector('#per-date').onchange = (e) => { if (e.target.value) { client.switchDailyDocDate(e.target.value); scheduleCloudAutoSave(); render(); } };
-    rootEl.querySelectorAll('[data-period-key]').forEach((b) => { b.onclick = () => { client.switchDailyDocDate(b.getAttribute('data-period-key')); scheduleCloudAutoSave(); render(); }; });
+    rootEl.querySelector('#per-prev').onclick = () => { client.switchDailyDocDate(addDays(curDt, -1)); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); };
+    rootEl.querySelector('#per-next').onclick = () => { client.switchDailyDocDate(addDays(curDt, 1)); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); };
+    rootEl.querySelector('#per-date').onchange = (e) => { if (e.target.value) { client.switchDailyDocDate(e.target.value); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); } };
+    rootEl.querySelectorAll('[data-period-key]').forEach((b) => { b.onclick = () => { client.switchDailyDocDate(b.getAttribute('data-period-key')); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); }; });
     rootEl.querySelector('#dd-sect').onchange = (e) => { page.sectionTitle = e.target.value; scheduleCloudAutoSave({ commitUndo: true }); };
     rootEl.querySelectorAll('[data-dpage]').forEach((b) => { b.onclick = () => { state.dailyPageIdx = Number(b.getAttribute('data-dpage')); render(); }; });
     rootEl.querySelector('#btn-add-ddpage').onclick = () => {
@@ -3101,15 +3337,14 @@
       el.onclick = () => {
         const slotId = el.getAttribute('data-open-thumb');
         const slot = page.slots.find((x) => x.slotId === slotId);
-        const entry = getPhotoEntry('daily_doc', slotId);
-        const src = photoSrc(entry);
         dd.photoMeta = dd.photoMeta || {};
-        if (entry && src && global.SiteSend) {
-          global.SiteSend.openFullscreenPhotoModal({
-            modalRoot, src, title: (slot && slot.caption) || page.sectionTitle || slotId, gpsMeta: dd.photoMeta[slotId],
-            onDelete: () => deleteSinglePhotoWithUndo({ scope: 'daily_doc', slotId, targetMetaMap: dd.photoMeta, label: slotId, onChanged: render }),
-          });
-        } else {
+        if (!openSlotFullscreenWithHd({
+          scope: 'daily_doc',
+          slotId,
+          title: (slot && slot.caption) || page.sectionTitle || slotId,
+          targetMetaMap: dd.photoMeta,
+          onChanged: render,
+        })) {
           openPhotoActionModal({ scope: 'daily_doc', slotId, aspect: 16 / 9, label: (slot && slot.caption) || page.sectionTitle || slotId, projectTitle: dd.pekerjaan || 'Dokumentasi Harian', targetMetaMap: dd.photoMeta, onChanged: render });
         }
       };
@@ -3205,13 +3440,13 @@
               <div class="slot-grid-3">
                 ${cols.map((c) => {
                   const entry = getPhotoEntry('p050100', c.slotId);
-                  const src = photoSrc(entry);
-                  const meta = p0.photoMeta && p0.photoMeta[c.slotId];
+                  const src = photoGridSrc(entry);
+                  const meta = resolveSlotPhotoMeta(p0.photoMeta, c.slotId, entry);
                   const fullLbl = `${t.label} - ${c.header}`;
                   return `
                     <div class="slot-card ${entry ? 'filled' : ''}" data-slot-id="${esc(c.slotId)}" data-label="${esc(fullLbl)}">
                       <div class="slot-thumb slot-thumb-16x9" data-open-thumb="${esc(c.slotId)}" data-open-lbl="${esc(fullLbl)}">
-                        ${src ? `<img src="${src}" alt="${esc(c.header)}" />` : `<div class="slot-empty"><strong>${esc(c.short)}</strong></div>`}
+                        ${src ? `<img src="${src}" alt="${esc(c.header)}" loading="lazy" decoding="async" />` : `<div class="slot-empty"><strong>${esc(c.short)}</strong></div>`}
                         ${entry ? (meta && meta.hasGps ? `<span class="slot-gps-tag">GPS</span>` : `<span class="slot-gps-tag tag-nogps">Non-GPS</span>`) : ''}
                         ${entry ? `<button type="button" class="slot-del-x" data-qdel-slot="${esc(c.slotId)}" title="Hapus">✕</button>` : ''}
                       </div>
@@ -3258,10 +3493,10 @@
       };
     };
 
-    rootEl.querySelector('#per-prev').onclick = () => { client.switchP050Date(addDays(curDt, -1)); scheduleCloudAutoSave(); render(); };
-    rootEl.querySelector('#per-next').onclick = () => { client.switchP050Date(addDays(curDt, 1)); scheduleCloudAutoSave(); render(); };
-    rootEl.querySelector('#per-date').onchange = (e) => { if (e.target.value) { client.switchP050Date(e.target.value); scheduleCloudAutoSave(); render(); } };
-    rootEl.querySelectorAll('[data-period-key]').forEach((b) => { b.onclick = () => { client.switchP050Date(b.getAttribute('data-period-key')); scheduleCloudAutoSave(); render(); }; });
+    rootEl.querySelector('#per-prev').onclick = () => { client.switchP050Date(addDays(curDt, -1)); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); };
+    rootEl.querySelector('#per-next').onclick = () => { client.switchP050Date(addDays(curDt, 1)); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); };
+    rootEl.querySelector('#per-date').onchange = (e) => { if (e.target.value) { client.switchP050Date(e.target.value); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); } };
+    rootEl.querySelectorAll('[data-period-key]').forEach((b) => { b.onclick = () => { client.switchP050Date(b.getAttribute('data-period-key')); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); }; });
     rootEl.querySelectorAll('[data-colh]').forEach((i) => { i.onchange = () => { p0.colHeaders[Number(i.getAttribute('data-colh'))] = i.value; scheduleCloudAutoSave({ commitUndo: true }); render(); }; });
     rootEl.querySelectorAll('[data-ppage]').forEach((b) => { b.onclick = () => { state.p050PageIdx = Number(b.getAttribute('data-ppage')); render(); }; });
     rootEl.querySelector('#btn-add-p0page').onclick = () => {
@@ -3331,15 +3566,8 @@
       el.onclick = () => {
         const slotId = el.getAttribute('data-open-thumb');
         const lbl = el.getAttribute('data-open-lbl') || slotId;
-        const entry = getPhotoEntry('p050100', slotId);
-        const src = photoSrc(entry);
         p0.photoMeta = p0.photoMeta || {};
-        if (entry && src && global.SiteSend) {
-          global.SiteSend.openFullscreenPhotoModal({
-            modalRoot, src, title: lbl, gpsMeta: p0.photoMeta[slotId],
-            onDelete: () => deleteSinglePhotoWithUndo({ scope: 'p050100', slotId, targetMetaMap: p0.photoMeta, label: lbl, onChanged: render }),
-          });
-        } else {
+        if (!openSlotFullscreenWithHd({ scope: 'p050100', slotId, title: lbl, targetMetaMap: p0.photoMeta, onChanged: render })) {
           openPhotoActionModal({ scope: 'p050100', slotId, aspect: 16 / 9, label: lbl, projectTitle: p0.pekerjaan || 'Dokumentasi 0% 50% 100%', targetMetaMap: p0.photoMeta, onChanged: render });
         }
       };
@@ -3458,12 +3686,12 @@
             ${d.photoLabels.map((lbl, idx) => {
               const sid = `custom_${cp.id}_${idx + 1}`;
               const entry = getPhotoEntry(scope, sid);
-              const src = photoSrc(entry);
-              const meta = d.photoMeta && d.photoMeta[sid];
+              const src = photoGridSrc(entry);
+              const meta = resolveSlotPhotoMeta(d.photoMeta, sid, entry);
               return `
                 <div class="slot-card ${entry ? 'filled' : ''}" data-slot-id="${esc(sid)}" data-pidx="${idx}">
                   <div class="slot-thumb" data-open-thumb="${esc(sid)}" data-open-lbl="${esc(lbl)}">
-                    ${src ? `<img src="${src}" alt="${esc(lbl)}" />` : `<div class="slot-empty">${ico('camera', 20)}<div>Foto ${idx + 1}</div></div>`}
+                    ${src ? `<img src="${src}" alt="${esc(lbl)}" loading="lazy" decoding="async" />` : `<div class="slot-empty">${ico('camera', 20)}<div>Foto ${idx + 1}</div></div>`}
                     ${entry ? (meta && meta.hasGps ? `<span class="slot-gps-tag">GPS</span>` : `<span class="slot-gps-tag tag-nogps">Tanpa GPS</span>`) : ''}
                     ${entry ? `<button type="button" class="slot-del-x" data-qdel-slot="${esc(sid)}" title="Hapus">✕</button>` : ''}
                   </div>
@@ -3568,15 +3796,8 @@
         el.onclick = () => {
           const sid = el.getAttribute('data-open-thumb');
           const lbl = el.getAttribute('data-open-lbl') || sid;
-          const entry = getPhotoEntry(scope, sid);
-          const src = photoSrc(entry);
           d.photoMeta = d.photoMeta || {};
-          if (entry && src && global.SiteSend) {
-            global.SiteSend.openFullscreenPhotoModal({
-              modalRoot, src, title: lbl, gpsMeta: d.photoMeta[sid],
-              onDelete: () => deleteSinglePhotoWithUndo({ scope, slotId: sid, targetMetaMap: d.photoMeta, label: lbl, onChanged: render }),
-            });
-          } else {
+          if (!openSlotFullscreenWithHd({ scope, slotId: sid, title: lbl, targetMetaMap: d.photoMeta, onChanged: render })) {
             openPhotoActionModal({ scope, slotId: sid, aspect: 1.5, label: lbl, projectTitle: cp.name, targetMetaMap: d.photoMeta, onChanged: render });
           }
         };
@@ -3813,6 +4034,10 @@
         render();
         if (kicked) showAlertModal('Akun Dipakai di Perangkat Lain', kicked, 'phone');
       }
+
+      window.addEventListener('pagehide', () => {
+        client.saveUserWorkspaceToIdb().catch(() => {});
+      });
 
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {

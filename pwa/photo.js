@@ -109,17 +109,25 @@
     return { headline, fullAddress };
   }
 
+  let _lastKnownGps = null;
+
+  function getCachedGpsPosition(maxAgeMs = 300000) {
+    if (!_lastKnownGps) return null;
+    if (Date.now() - _lastKnownGps.savedAt > maxAgeMs) return null;
+    return { lat: _lastKnownGps.lat, lng: _lastKnownGps.lng, accuracy: _lastKnownGps.accuracy };
+  }
+
   function getCurrentGpsPosition(timeoutMs = 9000) {
     return new Promise((resolve) => {
       if (!navigator.geolocation) {
-        resolve(null);
+        resolve(getCachedGpsPosition());
         return;
       }
       let settled = false;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          resolve(null);
+          resolve(getCachedGpsPosition());
         }
       }, timeoutMs);
 
@@ -128,19 +136,21 @@
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          resolve({
+          const fix = {
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
             accuracy: pos.coords.accuracy,
-          });
+          };
+          _lastKnownGps = { ...fix, savedAt: Date.now() };
+          resolve(fix);
         },
         () => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          resolve(null);
+          resolve(getCachedGpsPosition());
         },
-        { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 25000 },
+        { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 60000 },
       );
     });
   }
@@ -792,6 +802,20 @@
   let _reuseRotCanvas = null;
   let _reuseStepCanvas = null;
 
+  /** PRD G15: Bebaskan memori GPU kanvas sementara berukuran besar (12MP-48MP) begitu pemrosesan selesai */
+  function releaseTempCanvases() {
+    if (_reuseRotCanvas) {
+      _reuseRotCanvas.width = 1;
+      _reuseRotCanvas.height = 1;
+      _reuseRotCanvas = null;
+    }
+    if (_reuseStepCanvas) {
+      _reuseStepCanvas.width = 1;
+      _reuseStepCanvas.height = 1;
+      _reuseStepCanvas = null;
+    }
+  }
+
   /**
    * Downscale progresif 2 tahap berkualitas tinggi (PRD G6):
    * Mencegah foto galeri resolusi tinggi (12MP-48MP dari iPhone/HP) terlihat agak lunak/buram
@@ -983,6 +1007,10 @@
     tctx.imageSmoothingQuality = 'high';
     tctx.drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
     const thumbBase64 = (tCanvas.toDataURL('image/jpeg', 0.72).split(',')[1]) || '';
+    // Bebaskan buffer kanvas besar agar RAM Safari iOS & Android tetap lega
+    canvas.width = 1; canvas.height = 1;
+    tCanvas.width = 1; tCanvas.height = 1;
+    releaseTempCanvases();
 
     return {
       width: dims.w,
@@ -1039,7 +1067,10 @@
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, w, h);
       drawSharpResized(ctx, img, 0, 0, sw, sh, 0, 0, w, h);
-      return c.toDataURL('image/jpeg', Math.max(0.68, Math.min(0.96, Number(quality) || 0.92)));
+      const outUrl = c.toDataURL('image/jpeg', Math.max(0.68, Math.min(0.96, Number(quality) || 0.92)));
+      c.width = 1; c.height = 1;
+      releaseTempCanvases();
+      return outUrl;
     } catch (_) {
       return dataUrl;
     }
@@ -1144,6 +1175,8 @@
       canvas.width = size;
       canvas.height = size;
       const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, size, size);
       drawCenteredCroppedImage(ctx, img, size, size, cropRect);
@@ -1158,8 +1191,39 @@
     return b64;
   }
 
+  /**
+   * PRD G8: Hasilkan DUA versi foto profil sekaligus:
+   * - thumbBase64: 360x360 (<=36KB) kompatibel penuh Google Sheets & Android
+   * - hdDataUrl / hdBase64: hingga 1080x1080 JPEG q=0.94 tajam untuk pratinjau penuh & ekspor/unduh!
+   */
+  async function encodeAvatarWithHd(fileOrImg, cropRect = null) {
+    const img = (fileOrImg instanceof HTMLImageElement || fileOrImg instanceof HTMLCanvasElement)
+      ? fileOrImg
+      : (await loadImageFromFile(fileOrImg)).img;
+    const rawW = img.naturalWidth || img.width || 1080;
+    const rawH = img.naturalHeight || img.height || 1080;
+    const minSide = Math.min(rawW, rawH);
+    const hdSize = Math.min(1080, Math.max(minSide, 720));
+
+    const hdCanvas = document.createElement('canvas');
+    hdCanvas.width = hdSize;
+    hdCanvas.height = hdSize;
+    const hctx = hdCanvas.getContext('2d');
+    hctx.imageSmoothingEnabled = true;
+    hctx.imageSmoothingQuality = 'high';
+    hctx.fillStyle = '#FFFFFF';
+    hctx.fillRect(0, 0, hdSize, hdSize);
+    drawCenteredCroppedImage(hctx, img, hdSize, hdSize, cropRect);
+    const hdDataUrl = hdCanvas.toDataURL('image/jpeg', 0.94);
+    const hdBase64 = hdDataUrl.split(',')[1] || '';
+
+    const thumbBase64 = await encodeAvatarFile(hdCanvas, null);
+    return { width: hdSize, height: hdSize, hdDataUrl, hdBase64, thumbBase64 };
+  }
+
   global.SitePhoto = {
     getCurrentGpsPosition,
+    getCachedGpsPosition,
     reverseGeocodeAddress,
     fetchSatelliteMapTile,
     parseGpsAddress,
@@ -1179,5 +1243,7 @@
     encodeThumbnailFromDataUrl,
     encodeSignatureFromCanvasOrFile,
     encodeAvatarFile,
+    encodeAvatarWithHd,
+    releaseTempCanvases,
   };
 })(window);

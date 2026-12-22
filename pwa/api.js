@@ -961,7 +961,23 @@
       this._redoStack = [];
       this._photoUndoCache = new Map();
       this._driveCache = new Map();
+      this._avatarHdMemCache = new Map();
+      this._usersCache = null;
+      this._usersInFlight = new Map();
+      this._idbSaveInFlight = null;
+      this._idbSaveQueued = false;
+      this._idbSaveDebounceTimer = null;
       this._lastUndoAt = 0;
+    }
+
+    _setBoundedCache(map, key, val, maxEntries = 40) {
+      if (!map) return;
+      if (map.has(key)) map.delete(key);
+      map.set(key, val);
+      while (map.size > maxEntries) {
+        const oldest = map.keys().next().value;
+        map.delete(oldest);
+      }
     }
 
     onSessionKicked(cb) {
@@ -999,7 +1015,7 @@
       for (const [mKey, p] of Object.entries(this.workspace.photos || {})) {
         if (!p) continue;
         if (!p.deleted && (p.hdDataUrl || p.thumbBase64)) {
-          this._photoUndoCache.set(mKey, {
+          this._setBoundedCache(this._photoUndoCache, mKey, {
             hdDataUrl: p.hdDataUrl || '',
             thumbBase64: p.thumbBase64 || '',
             driveId: p.driveId || '',
@@ -1008,7 +1024,7 @@
             fileName: p.fileName,
             slotId: p.slotId,
             updatedAt: p.updatedAt || '',
-          });
+          }, 60);
         }
         out[mKey] = {
           deleted: Boolean(p.deleted),
@@ -1101,7 +1117,7 @@
         this._restorePhotosManifestLite(obj.photosManifest);
       }
       this.workspace.lastLocalEditAt = toLocalIsoString();
-      this.saveUserWorkspaceToIdb();
+      this.saveUserWorkspaceToIdbDebounced(400);
     }
 
     undo() {
@@ -1375,7 +1391,35 @@
 
     async saveUserWorkspaceToIdb() {
       if (!this.currentUser || this.activeEditingSubmission) return;
-      await idbSet(this._userIdbKey(this.currentUser), this.workspace);
+      if (this._idbSaveDebounceTimer) {
+        clearTimeout(this._idbSaveDebounceTimer);
+        this._idbSaveDebounceTimer = null;
+      }
+      if (this._idbSaveInFlight) {
+        this._idbSaveQueued = true;
+        return this._idbSaveInFlight;
+      }
+      const run = async () => {
+        do {
+          this._idbSaveQueued = false;
+          if (!this.currentUser || this.activeEditingSubmission) break;
+          await idbSet(this._userIdbKey(this.currentUser), this.workspace);
+        } while (this._idbSaveQueued);
+      };
+      this._idbSaveInFlight = run().finally(() => {
+        this._idbSaveInFlight = null;
+      });
+      return this._idbSaveInFlight;
+    }
+
+    /** PRD G15: Debounce penyimpanan IndexedDB pada aksi UI cepat agar tidak memblokir main thread */
+    saveUserWorkspaceToIdbDebounced(delayMs = 450) {
+      if (!this.currentUser || this.activeEditingSubmission) return;
+      clearTimeout(this._idbSaveDebounceTimer);
+      this._idbSaveDebounceTimer = setTimeout(() => {
+        this._idbSaveDebounceTimer = null;
+        this.saveUserWorkspaceToIdb().catch(() => {});
+      }, delayMs);
     }
 
     // ---- Period Archiving & Switching (Kunci Kanonik W_yyyy-MM-dd + Anti-Zombie Photo + Global Terjaga) ----
@@ -1424,8 +1468,13 @@
       if (oldDateKey === newDateKey) {
         rev.minggu = Math.max(1, Math.trunc(Number(newWeek || rev.minggu || 1)));
         rev.bulan = Math.floor((rev.minggu - 1) / 4) + 1;
+        const archMapSame = this.workspace.extras[archiveBucket];
+        if (archMapSame && archMapSame[oldKey]) {
+          archMapSame[oldKey].minggu = rev.minggu;
+          archMapSame[oldKey].bulan = rev.bulan;
+        }
         this.commitUndoSnapshot();
-        this.saveUserWorkspaceToIdb();
+        this.saveUserWorkspaceToIdbDebounced(400);
         return;
       }
 
@@ -1470,7 +1519,7 @@
         rev.photoMeta = {};
       }
       this.commitUndoSnapshot();
-      this.saveUserWorkspaceToIdb();
+      this.saveUserWorkspaceToIdbDebounced(400);
     }
 
     switchRehabWeek(newWeek, targetDate, { autoWeekDelta = false, rehTarget = null, photoScope = 'rehab', archiveBucket = 'archivedWeeksRehab' } = {}) {
@@ -1485,8 +1534,13 @@
       if (oldDateKey === newDateKey) {
         reh.minggu = Math.max(1, Math.trunc(Number(newWeek || reh.minggu || 1)));
         reh.bulan = Math.floor((reh.minggu - 1) / 4) + 1;
+        const archMapSame = this.workspace.extras[archiveBucket];
+        if (archMapSame && archMapSame[oldKey]) {
+          archMapSame[oldKey].minggu = reh.minggu;
+          archMapSame[oldKey].bulan = reh.bulan;
+        }
         this.commitUndoSnapshot();
-        this.saveUserWorkspaceToIdb();
+        this.saveUserWorkspaceToIdbDebounced(400);
         return;
       }
 
@@ -1544,7 +1598,7 @@
         reh.photoMeta = keptMeta;
       }
       this.commitUndoSnapshot();
-      this.saveUserWorkspaceToIdb();
+      this.saveUserWorkspaceToIdbDebounced(400);
     }
 
     switchDailyDocDate(targetDate) {
@@ -1574,7 +1628,7 @@
         };
       }
       this.commitUndoSnapshot();
-      this.saveUserWorkspaceToIdb();
+      this.saveUserWorkspaceToIdbDebounced(400);
     }
 
     switchP050Date(targetDate) {
@@ -1605,7 +1659,7 @@
         };
       }
       this.commitUndoSnapshot();
-      this.saveUserWorkspaceToIdb();
+      this.saveUserWorkspaceToIdbDebounced(400);
     }
 
     listSavedPeriods(moduleType) {
@@ -1659,12 +1713,14 @@
           return true;
         }).length;
         const dt = parseLocalDate(dKey);
+        const wkNum = Number((item && item.minggu) || 1);
+        const rangeShort = formatWeekRangeId(dt).replace(/\s+\d{4}$/, '');
         const shortLabel = isWeekly
-          ? `M${Number((item && item.minggu) || 1)} (${dt.getDate()}/${dt.getMonth() + 1})`
+          ? `Minggu ${wkNum} (${rangeShort})`
           : formatShortDateId(dt);
         out.push({
           key: dKey,
-          week: Number((item && item.minggu) || 1),
+          week: wkNum,
           label: shortLabel,
           photoCount,
           isCurrent,
@@ -1925,7 +1981,8 @@
       const u = this.currentUser;
       if (!u || !navigator.onLine) return;
       try {
-        const users = await this.fetchAllUsers();
+        // PRD G15: Heartbeat pelaksana cukup cek Firebase agar tidak membebani Apps Script tiap 35 detik
+        const users = await this.fetchAllUsers({ includeSheets: false });
         const fresh = users.find((x) => x.id === u.id || x.username.toLowerCase() === u.username.toLowerCase());
         if (!fresh) return;
         if (!fresh.active) {
@@ -1938,8 +1995,16 @@
         }
         const roleChanged = String(fresh.role || '') !== String(u.role || '');
         const permChanged = JSON.stringify(fresh.allowedPrograms || []) !== JSON.stringify(u.allowedPrograms || []);
-        if (roleChanged || permChanged || fresh.displayName !== u.displayName) {
-          this.currentUser = { ...this.currentUser, role: fresh.role, allowedPrograms: fresh.allowedPrograms, displayName: fresh.displayName, avatarType: fresh.avatarType, avatarBase64: fresh.avatarBase64 };
+        if (roleChanged || permChanged || fresh.displayName !== u.displayName || (fresh.avatarDriveId && fresh.avatarDriveId !== u.avatarDriveId)) {
+          this.currentUser = {
+            ...this.currentUser,
+            role: fresh.role,
+            allowedPrograms: fresh.allowedPrograms,
+            displayName: fresh.displayName,
+            avatarType: fresh.avatarType,
+            avatarBase64: fresh.avatarBase64,
+            avatarDriveId: fresh.avatarDriveId || this.currentUser.avatarDriveId || '',
+          };
           await this._saveAuthCfg();
           if (roleChanged) {
             const msg = `Peran akun Anda diperbarui menjadi ${String(fresh.role || 'user').toUpperCase()}.`;
@@ -2056,50 +2121,94 @@
         active: !(v && v.active === false),
         avatarType: String((v && v.avatarType) || 'male'),
         avatarBase64: String((v && v.avatarBase64) || ''),
+        avatarDriveId: String((v && v.avatarDriveId) || ''),
         updatedAt: String((v && v.updatedAt) || ''),
       };
     }
 
-    async fetchAllUsers() {
-      const mapByUname = new Map();
-      const mergeList = (entries) => {
-        for (const [k, v] of entries) {
-          if (!v || typeof v !== 'object') continue;
-          const u = this._normalizeUserObj(k, v);
-          const key = u.username.toLowerCase();
-          if (!key) continue;
-          const prev = mapByUname.get(key);
-          // Tie-breaker persis lib/firebase_service.dart:254-256 (entri terbaru menimpa jika status active sama)
-          if (!prev || (!prev.active && u.active) || (prev.active === u.active)) {
-            mapByUname.set(key, u);
+    /**
+     * PRD G14 + G15: Selalu gabungkan daftar akun dari Google Spreadsheet "Siteengineer" (action=listUsers)
+     * DAN Firebase secara paralel sehingga Admin & Superadmin selalu menampilkan 100% pelaksana sesuai Spreadsheet,
+     * dengan cache singkat 30 dtk + deduplikasi in-flight agar hemat CPU & jaringan.
+     */
+    async fetchAllUsers({ forceRefresh = false, includeSheets = true } = {}) {
+      const now = Date.now();
+      if (
+        !forceRefresh
+        && this._usersCache
+        && (now - this._usersCache.ts) < 30000
+        && (!includeSheets || this._usersCache.withSheets)
+      ) {
+        return this._usersCache.data;
+      }
+
+      const flightKey = includeSheets ? 'all' : 'fb';
+      if (!forceRefresh && this._usersInFlight.has(flightKey)) {
+        return this._usersInFlight.get(flightKey);
+      }
+
+      const task = (async () => {
+        const mapByUname = new Map();
+        const mergeList = (entries, sourceTag = 'fb') => {
+          for (const [k, v] of entries) {
+            if (!v || typeof v !== 'object') continue;
+            const u = this._normalizeUserObj(k, v);
+            const key = u.username.toLowerCase();
+            if (!key) continue;
+            const prev = mapByUname.get(key);
+            if (!prev) {
+              mapByUname.set(key, u);
+              continue;
+            }
+            const preferNew = (!prev.active && u.active)
+              || (prev.active === u.active && (sourceTag === 'sheets' || (u.updatedAt && prev.updatedAt && u.updatedAt >= prev.updatedAt)));
+            const base = preferNew ? u : prev;
+            const other = preferNew ? prev : u;
+            mapByUname.set(key, {
+              ...other,
+              ...base,
+              id: base.id || other.id,
+              displayName: (base.displayName && base.displayName.toLowerCase() !== key) ? base.displayName : (other.displayName || base.displayName),
+              password: base.password || other.password,
+              avatarBase64: base.avatarBase64 || other.avatarBase64 || '',
+              avatarDriveId: base.avatarDriveId || other.avatarDriveId || '',
+              allowedPrograms: (Array.isArray(base.allowedPrograms) && base.allowedPrograms.length)
+                ? base.allowedPrograms
+                : (other.allowedPrograms || ['revitalisasi', 'rehabilitasi', 'custom']),
+            });
           }
+        };
+
+        const tasks = [this._fbGet('users')];
+        if (includeSheets) tasks.push(this._appsGet({ action: 'listUsers' }));
+        const results = await Promise.allSettled(tasks);
+        const fbRes = results[0];
+        const shRes = includeSheets ? results[1] : null;
+
+        if (fbRes && fbRes.status === 'fulfilled' && fbRes.value && typeof fbRes.value === 'object') {
+          mergeList(Object.entries(fbRes.value), 'fb');
         }
-      };
-
-      let fbOk = false;
-      try {
-        const rawUsers = await this._fbGet('users');
-        if (rawUsers && typeof rawUsers === 'object') {
-          mergeList(Object.entries(rawUsers));
-          fbOk = true;
+        if (shRes && shRes.status === 'fulfilled' && shRes.value) {
+          const list = Array.isArray(shRes.value.users)
+            ? shRes.value.users
+            : (Array.isArray(shRes.value.data) ? shRes.value.data : []);
+          mergeList(list.map((u, i) => [u.id || `sh_${i}`, u]), 'sheets');
         }
-      } catch (_) {}
 
-      if (!fbOk || mapByUname.size === 0) {
-        try {
-          const shRes = await this._appsGet({ action: 'getUsers' });
-          const list = Array.isArray(shRes && shRes.users) ? shRes.users : [];
-          mergeList(list.map((u, i) => [u.id || `sh_${i}`, u]));
-        } catch (_) {}
-      }
+        if (mapByUname.size > 0) {
+          const out = Array.from(mapByUname.values());
+          this._usersCache = { ts: Date.now(), withSheets: includeSheets, data: out };
+          idbSet('cached_users', out).catch(() => {});
+          return out;
+        }
+        const cached = await idbGet('cached_users', []);
+        return Array.isArray(cached) ? cached : [];
+      })().finally(() => {
+        this._usersInFlight.delete(flightKey);
+      });
 
-      if (mapByUname.size > 0) {
-        const out = Array.from(mapByUname.values());
-        idbSet('cached_users', out).catch(() => {});
-        return out;
-      }
-      const cached = await idbGet('cached_users', []);
-      return Array.isArray(cached) ? cached : [];
+      this._usersInFlight.set(flightKey, task);
+      return task;
     }
 
     async login(username, password, { onProgress = null } = {}) {
@@ -2247,9 +2356,11 @@
         active: user.active !== false,
         avatarType: String(user.avatarType || 'male'),
         avatarBase64: String(user.avatarBase64 || ''),
+        avatarDriveId: String(user.avatarDriveId || ''),
         updatedAt: toLocalIsoString(),
       };
       await this._fbPut(`users/${payload.id}`, payload);
+      this._usersCache = null;
       this._appsPost({ action: 'upsertUser', user: payload }).catch(() => {});
       return payload;
     }
@@ -2260,14 +2371,74 @@
         throw new Error('Akun bawaan admin/superadmin tidak boleh dihapus.');
       }
       await this._fbDelete(`users/${userId}`);
+      this._usersCache = null;
       this._appsPost({ action: 'deleteUser', userId }).catch(() => {});
     }
 
-    async updateOwnProfile({ displayName, avatarType, avatarBase64 }) {
+    /** PRD G8 + G15: Simpan & unggah foto profil HD (1080x1080) ke RAM cache terukur + IndexedDB + Google Drive (avatarDriveId) */
+    async saveUserAvatarHd(user, hdDataUrl) {
+      if (!user || !hdDataUrl || !hdDataUrl.startsWith('data:image/')) return '';
+      const uid = sanitizeKeyPart(user.id || user.username || 'user');
+      this._setBoundedCache(this._avatarHdMemCache, uid, hdDataUrl, 20);
+      await idbSet(`avatar_hd_${uid}`, hdDataUrl).catch(() => {});
+      const b64 = hdDataUrl.split(',')[1] || '';
+      if (!b64 || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        return user.avatarDriveId || '';
+      }
+      try {
+        const up = await this.uploadDocumentToDrive({
+          fileName: `avatar_${sanitizeKeyPart(user.username || uid)}.jpg`,
+          base64: b64,
+          mimeType: 'image/jpeg',
+          dayFolder: 'Avatars',
+          clientUuid: `av_${uid}_${Date.now()}`,
+        });
+        if (up && up.fileId) {
+          this._setBoundedCache(this._driveCache, up.fileId, hdDataUrl, 40);
+          return String(up.fileId);
+        }
+      } catch (_) {}
+      return user.avatarDriveId || '';
+    }
+
+    async ensureUserAvatarHd(user) {
+      if (!user) return '';
+      const uid = sanitizeKeyPart(user.id || user.username || 'user');
+      if (this._avatarHdMemCache && this._avatarHdMemCache.has(uid)) {
+        return this._avatarHdMemCache.get(uid);
+      }
+      const cached = await idbGet(`avatar_hd_${uid}`, '');
+      if (cached && typeof cached === 'string' && cached.startsWith('data:image/')) {
+        this._setBoundedCache(this._avatarHdMemCache, uid, cached, 20);
+        return cached;
+      }
+      if (user.avatarDriveId && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        try {
+          const dl = await this.downloadPhotoFromDrive(user.avatarDriveId);
+          if (dl && dl.startsWith('data:image/')) {
+            this._setBoundedCache(this._avatarHdMemCache, uid, dl, 20);
+            await idbSet(`avatar_hd_${uid}`, dl).catch(() => {});
+            return dl;
+          }
+        } catch (_) {}
+      }
+      if (user.avatarType === 'custom' && user.avatarBase64) {
+        return `data:image/jpeg;base64,${user.avatarBase64}`;
+      }
+      return '';
+    }
+
+    async updateOwnProfile({ displayName, avatarType, avatarBase64, avatarHdDataUrl = '' }) {
       if (!this.currentUser) return;
       if (displayName !== undefined) this.currentUser.displayName = displayName;
       if (avatarType !== undefined) this.currentUser.avatarType = avatarType;
       if (avatarBase64 !== undefined) this.currentUser.avatarBase64 = avatarBase64;
+      if (avatarType === 'custom' && avatarHdDataUrl) {
+        const drvId = await this.saveUserAvatarHd(this.currentUser, avatarHdDataUrl);
+        if (drvId) this.currentUser.avatarDriveId = drvId;
+      } else if (avatarType && avatarType !== 'custom') {
+        this.currentUser.avatarDriveId = '';
+      }
       await this._saveAuthCfg();
       await this.upsertUserCloud(this.currentUser);
     }
@@ -2317,12 +2488,18 @@
     // ---- Cloud Workspace Sync & Multi-Device Restore ----
     async downloadPhotoFromDrive(fileId, { bypassCache = false } = {}) {
       if (!fileId) return '';
-      if (!bypassCache && this._driveCache.has(fileId)) return this._driveCache.get(fileId);
+      if (!bypassCache && this._driveCache.has(fileId)) {
+        const hit = this._driveCache.get(fileId);
+        // Segarkan urutan LRU
+        this._driveCache.delete(fileId);
+        this._driveCache.set(fileId, hit);
+        return hit;
+      }
       const dl = await this._appsGet({ action: 'downloadPhoto', fileId });
       if (dl && dl.ok && dl.base64) {
         const mime = dl.mimeType || 'image/jpeg';
         const dataUrl = `data:${mime};base64,${dl.base64}`;
-        this._driveCache.set(fileId, dataUrl);
+        this._setBoundedCache(this._driveCache, fileId, dataUrl, 40);
         return dataUrl;
       }
       return '';
@@ -2502,6 +2679,7 @@
           hdDataUrl: fpChanged ? '' : (prev.hdDataUrl || ''),
           fp: val.fp || prev.fp || '',
           driveId: val.driveId || prev.driveId || '',
+          ...(val.hasGps || prev.hasGps ? { hasGps: true, lat: val.lat ?? prev.lat, lng: val.lng ?? prev.lng } : {}),
           updatedAt: val.updatedAt || prev.updatedAt || toLocalIsoString(),
           deleted: false,
         };
@@ -2562,31 +2740,39 @@
     }
 
     /**
-     * PRD G1: Otomatis lengkapi `driveId` yang hilang dari kiriman cloud lama milik akun ini,
-     * lalu unduh seluruh foto HD dari Google Drive di latar belakang atau sebelum ekspor
-     * sehingga setiap foto akun / foto lama yang belum dihapus selalu tampil HD & tajam.
+     * PRD G1 + G9: Otomatis lengkapi `driveId` yang hilang dari kiriman cloud lama milik akun ini
+     * (mendukung prefix folder seperti `revit/H2_01.jpg` maupun `H2_01.jpg`, serta tidak terkunci saat pindah minggu lama),
+     * lalu unduh seluruh foto HD dari Google Drive di latar belakang, saat preview, maupun sebelum ekspor.
      */
     async _recoverMissingDriveIdsFromSubmissions() {
       const u = this.currentUser;
-      if (!u || this._recoveredDriveIdsFor === u.id) return 0;
+      if (!u) return 0;
       const orphanEntries = Object.entries(this.workspace.photos || {})
-        .filter(([, p]) => p && !p.deleted && !p.hdDataUrl && !p.driveId && p.thumbBase64);
+        .filter(([, p]) => p && !p.deleted && (!p.hdDataUrl || p.hdDataUrl.length < 30000) && !p.driveId && p.thumbBase64);
       if (!orphanEntries.length) return 0;
-      this._recoveredDriveIdsFor = u.id;
+
       try {
-        const subs = await this.fetchSubmissions({ onlyUserId: u.id, onlyUsername: u.username });
-        const slotToDrive = new Map();
-        for (const s of subs) {
-          const dMap = (s && s.photoDriveMap && typeof s.photoDriveMap === 'object') ? s.photoDriveMap : {};
-          for (const [k, fid] of Object.entries(dMap)) {
-            if (!fid || isSidecarPhotoKey(k)) continue;
-            const sid = k.replace(/\.(jpe?g|png)$/i, '').toLowerCase();
-            if (!slotToDrive.has(sid)) slotToDrive.set(sid, String(fid));
+        const now = Date.now();
+        let slotToDrive = null;
+        if (this._subDriveLookupCache && this._subDriveLookupCache.userId === u.id && (now - this._subDriveLookupCache.ts) < 60000) {
+          slotToDrive = this._subDriveLookupCache.map;
+        } else {
+          const subs = await this.fetchSubmissions({ onlyUserId: u.id, onlyUsername: u.username });
+          slotToDrive = new Map();
+          for (const s of subs) {
+            const dMap = (s && s.photoDriveMap && typeof s.photoDriveMap === 'object') ? s.photoDriveMap : {};
+            for (const [k, fid] of Object.entries(dMap)) {
+              if (!fid || isSidecarPhotoKey(k)) continue;
+              const baseName = String(k).split('/').pop().replace(/\.(jpe?g|png)$/i, '').toLowerCase();
+              if (baseName && !slotToDrive.has(baseName)) slotToDrive.set(baseName, String(fid));
+            }
           }
+          this._subDriveLookupCache = { userId: u.id, ts: now, map: slotToDrive };
         }
         let recovered = 0;
         for (const [mKey, p] of orphanEntries) {
-          const fid = slotToDrive.get(String(p.slotId || '').toLowerCase());
+          const sid = String(p.slotId || p.fileName || '').split('/').pop().replace(/\.(jpe?g|png)$/i, '').toLowerCase();
+          const fid = slotToDrive.get(sid);
           if (fid) {
             p.driveId = fid;
             this.workspace.photos[mKey] = p;
@@ -2599,13 +2785,13 @@
       }
     }
 
-    async ensurePhotoHd(scope, slotId) {
+    async ensurePhotoHd(scope, slotId, { skipIdbSave = false } = {}) {
       const mKey = photoManifestKey(scope, `${slotId}.jpg`);
       const entry = (this.workspace && this.workspace.photos)
         ? (this.workspace.photos[mKey] || this.workspace.photos[photoManifestKey(scope, `${slotId}.png`)])
         : null;
       if (!entry || entry.deleted) return '';
-      if (entry.hdDataUrl && entry.hdDataUrl.length > 16000) return entry.hdDataUrl;
+      if (entry.hdDataUrl && entry.hdDataUrl.length >= 30000) return entry.hdDataUrl;
       if (!entry.driveId) {
         await this._recoverMissingDriveIdsFromSubmissions();
       }
@@ -2621,7 +2807,7 @@
               try { entry.thumbBase64 = await global.SitePhoto.encodeThumbnailFromDataUrl(dataUrl); } catch (_) {}
             }
             this.workspace.photos[mKey] = entry;
-            await this.saveUserWorkspaceToIdb().catch(() => {});
+            if (!skipIdbSave) await this.saveUserWorkspaceToIdb().catch(() => {});
             return dataUrl;
           }
         } catch (_) {}
@@ -2633,19 +2819,22 @@
       return task;
     }
 
-    async hydrateMissingHdPhotos({ scope = null, slotIds = null, onProgress = null, onPhotoHydrated = null, concurrency = 2 } = {}) {
+    async hydrateMissingHdPhotos({ scope = null, slotIds = null, maxItems = 0, onProgress = null, onPhotoHydrated = null, concurrency = 2 } = {}) {
       if (!this.currentUser || !this.workspace || !this.workspace.photos) return 0;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
 
       await this._recoverMissingDriveIdsFromSubmissions();
       const slotSet = Array.isArray(slotIds) && slotIds.length ? new Set(slotIds.map((s) => String(s))) : null;
-      const missing = Object.entries(this.workspace.photos).filter(([, p]) => {
+      let missing = Object.entries(this.workspace.photos).filter(([, p]) => {
         if (!p || p.deleted || !p.driveId) return false;
-        if (p.hdDataUrl && p.hdDataUrl.length > 16000) return false;
+        if (p.hdDataUrl && p.hdDataUrl.length >= 30000) return false;
         if (scope && p.scope !== scope) return false;
         if (slotSet && !slotSet.has(String(p.slotId || ''))) return false;
         return true;
       });
+      if (maxItems > 0 && missing.length > maxItems) {
+        missing = missing.slice(0, maxItems);
+      }
       if (!missing.length) return 0;
 
       this.cloudSyncProgress = { active: true, done: 0, total: missing.length, message: `Memuat foto HD (0/${missing.length})...` };
@@ -2659,8 +2848,8 @@
         while (ptr < missing.length) {
           const [mKey, p] = missing[ptr++];
           try {
-            const hd = await this.ensurePhotoHd(p.scope, p.slotId);
-            if (hd && hd.length > 16000) {
+            const hd = await this.ensurePhotoHd(p.scope, p.slotId, { skipIdbSave: true });
+            if (hd && hd.length >= 30000) {
               updated++;
               if (onPhotoHydrated) onPhotoHydrated(mKey, this.workspace.photos[mKey] || p);
             }
@@ -2715,11 +2904,11 @@
       return count;
     }
 
-    async fetchSubmissions({ onlyUserId = null, onlyUsername = null } = {}) {
+    async fetchSubmissions({ onlyUserId = null, onlyUsername = null, includeSheets = true } = {}) {
       const [rawSubs, rawDel, shSubs] = await Promise.all([
         this._fbGet('submissions').catch(() => null),
         this._fbGet('deleted_submissions').catch(() => null),
-        this._appsGet({ action: 'getSubmissions' }).catch(() => null),
+        includeSheets ? this._appsGet({ action: 'getSubmissions' }).catch(() => null) : Promise.resolve(null),
       ]);
       const delMap = (rawDel && typeof rawDel === 'object') ? rawDel : {};
       const byId = new Map();
@@ -2803,12 +2992,14 @@
         this.workspace.progress050100 = { ...defaultP050100Project(), ...clone(p), tanggal: dKey };
       } else if (sub.programType === 'rehabilitasi') {
         scope = 'rehab';
+        const prevMeta = clone((this.workspace.rehabilitasi && this.workspace.rehabilitasi.photoMeta) || {});
         if (p.mulai) this.switchRehabWeek(sub.weekNumber || p.minggu || 1, p.mulai);
         this.workspace.rehabilitasi = {
           ...defaultRehabProject(),
           ...clone(p),
           mulai: toLocalIsoString(mondayOf(p.mulai || new Date())),
           days: Array.from({ length: 7 }, (_, i) => ({ ...defaultRehabDay(), ...(p.days && p.days[i] ? clone(p.days[i]) : {}) })),
+          photoMeta: { ...prevMeta, ...(p.photoMeta || {}) },
         };
       } else if (sub.programType === 'custom') {
         const cpId = p.id || sub.id;
@@ -2820,12 +3011,14 @@
         this.workspace.extras.customPrograms = list;
       } else {
         scope = 'revit';
+        const prevMeta = clone((this.workspace.revitalisasi && this.workspace.revitalisasi.photoMeta) || {});
         if (p.mulai) this.switchRevitWeek(sub.weekNumber || p.minggu || 1, p.mulai);
         this.workspace.revitalisasi = {
           ...defaultRevitalisasiProject(this.revitConfig),
           ...clone(p),
           mulai: toLocalIsoString(mondayOf(p.mulai || new Date())),
           days: Array.from({ length: 7 }, (_, i) => normalizeRevitDay(p.days && p.days[i])),
+          photoMeta: { ...prevMeta, ...(p.photoMeta || {}) },
         };
       }
 
@@ -2967,6 +3160,7 @@
           updatedAt: p.updatedAt || toLocalIsoString(),
           deleted: false,
           ...(p.driveId ? { driveId: p.driveId } : {}),
+          ...(p.hasGps ? { hasGps: true, ...(p.lat != null ? { lat: p.lat, lng: p.lng } : {}) } : {}),
         };
         if (p.thumbBase64 && Object.keys(photoThumbnails).length < MAX_THUMBS) {
           if (thumbBytes + p.thumbBase64.length <= MAX_BYTES || Object.keys(photoThumbnails).length === 0) {

@@ -355,6 +355,8 @@ textarea.input {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
 }
 .room-card.complete { border-color: #86EFAC; background: #F0FDF4; }
 
@@ -374,6 +376,8 @@ textarea.input {
   background: #fff;
   display: flex;
   flex-direction: column;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 210px;
 }
 .slot-card.filled { border-color: #86EFAC; }
 

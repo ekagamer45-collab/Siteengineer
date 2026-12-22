@@ -41,6 +41,7 @@
     allowAspectToggle = true,
     initialRotation = 0,
     gps = null,
+    gpsPromise = null,
     address = '',
     mapTile = null,
     captureTime = new Date(),
@@ -57,9 +58,12 @@
     let panX = 0; // normalized offset [-0.5 .. 0.5]
     let panY = 0;
     let showGrid = !withGps;
-    let curGps = gps;
-    let curAddr = address;
-    let curTile = mapTile;
+    let curGps = gps || (withGps && global.SitePhoto.getCachedGpsPosition ? global.SitePhoto.getCachedGpsPosition(180000) : null);
+    let curAddr = address || '';
+    let curTile = mapTile || null;
+    let gpsPendingPromise = null;
+    let redrawRaf = 0;
+    let dragging = false;
     let busy = false;
     let destroyed = false;
 
@@ -166,10 +170,14 @@
     function redrawPreview() {
       if (destroyed) return;
       const asp = getAspect();
-      const pw = asp >= 1 ? 960 : Math.round(960 * asp);
+      // PRD G15: Gunakan resolusi ringan saat drag aktif & hindari realokasi GPU buffer canvas tiap frame
+      const baseW = dragging ? 640 : 960;
+      const pw = asp >= 1 ? baseW : Math.round(baseW * asp);
       const ph = Math.round(pw / asp);
-      canvas.width = pw;
-      canvas.height = ph;
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = isFit ? '#181A1F' : '#0B1120';
       ctx.fillRect(0, 0, pw, ph);
@@ -196,13 +204,20 @@
       gridBtn.classList.toggle('cam-pill-accent', showGrid);
       zoomRow.classList.toggle('hidden', isFit);
       zoomVal.textContent = `${zoom.toFixed(1)}×`;
-      canvas.style.cursor = isFit ? 'default' : 'grab';
+      canvas.style.cursor = isFit ? 'default' : (dragging ? 'grabbing' : 'grab');
+    }
+
+    function scheduleRedraw() {
+      if (redrawRaf || destroyed) return;
+      redrawRaf = requestAnimationFrame(() => {
+        redrawRaf = 0;
+        redrawPreview();
+      });
     }
 
     redrawPreview();
 
-    // Drag / Pan interaktif di atas kanvas crop
-    let dragging = false;
+    // Drag / Pan interaktif 60fps di atas kanvas crop (di-throttle dengan requestAnimationFrame)
     let lastPt = null;
     canvas.addEventListener('pointerdown', (ev) => {
       if (isFit) return;
@@ -219,49 +234,68 @@
       lastPt = { x: ev.clientX, y: ev.clientY };
       panX -= dx / zoom;
       panY -= dy / zoom;
-      redrawPreview();
+      scheduleRedraw();
     });
-    const endDrag = () => { dragging = false; lastPt = null; canvas.style.cursor = isFit ? 'default' : 'grab'; };
+    const endDrag = () => {
+      const wasDragging = dragging;
+      dragging = false;
+      lastPt = null;
+      canvas.style.cursor = isFit ? 'default' : 'grab';
+      if (wasDragging) scheduleRedraw();
+    };
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
 
-    if (withGps && (!curGps || !curTile)) {
-      (async () => {
-        if (!curGps) curGps = await global.SitePhoto.getCurrentGpsPosition(8000);
-        if (destroyed) return;
+    const refreshGpsAndOverlay = (timeoutMs = 8000) => {
+      if (!withGps) return Promise.resolve(null);
+      gpsPendingPromise = (async () => {
+        if (!curGps && gpsPromise) {
+          try { curGps = await gpsPromise; } catch (_) {}
+        }
+        if (!curGps) curGps = await global.SitePhoto.getCurrentGpsPosition(timeoutMs);
+        if (destroyed) return curGps;
         if (curGps) {
           const acc = Math.round(curGps.accuracy || 0);
           gpsChip.textContent = `GPS ${curGps.lat.toFixed(4)}, ${curGps.lng.toFixed(4)} (±${acc}m)`;
+          gpsChip.style.background = 'rgba(21, 128, 61, 0.88)';
           const [a, t] = await Promise.all([
             curAddr ? Promise.resolve(curAddr) : global.SitePhoto.reverseGeocodeAddress(curGps.lat, curGps.lng),
             curTile ? Promise.resolve(curTile) : global.SitePhoto.fetchSatelliteMapTile(curGps.lat, curGps.lng, 2400),
           ]);
-          if (destroyed) return;
+          if (destroyed) return curGps;
           if (a) curAddr = a;
           if (t) curTile = t;
           redrawPreview();
         } else {
-          gpsChip.textContent = 'GPS tidak aktif';
+          gpsChip.textContent = 'GPS menunggu izin/sinyal';
+          gpsChip.style.background = 'rgba(180, 83, 9, 0.88)';
         }
+        return curGps;
       })();
+      return gpsPendingPromise;
+    };
+
+    if (withGps && (!curGps || !curTile || !curAddr)) {
+      refreshGpsAndOverlay(8000);
     }
 
-    modeCropBtn.onclick = () => { isFit = false; redrawPreview(); };
-    modeFitBtn.onclick = () => { isFit = true; redrawPreview(); };
-    gridBtn.onclick = () => { showGrid = !showGrid; redrawPreview(); };
-    zoomInp.oninput = (e) => { zoom = Number(e.target.value || 1); redrawPreview(); };
-    modalRoot.querySelector('#rev-reset-pos').onclick = () => { zoom = 1; panX = 0; panY = 0; zoomInp.value = '1'; redrawPreview(); };
-    modalRoot.querySelector('#rev-rot-l').onclick = () => { rotationDeg = (rotationDeg + 270) % 360; panX = 0; panY = 0; redrawPreview(); };
-    modalRoot.querySelector('#rev-rot-r').onclick = () => { rotationDeg = (rotationDeg + 90) % 360; panX = 0; panY = 0; redrawPreview(); };
+    modeCropBtn.onclick = () => { isFit = false; scheduleRedraw(); };
+    modeFitBtn.onclick = () => { isFit = true; scheduleRedraw(); };
+    gridBtn.onclick = () => { showGrid = !showGrid; scheduleRedraw(); };
+    zoomInp.oninput = (e) => { zoom = Number(e.target.value || 1); scheduleRedraw(); };
+    modalRoot.querySelector('#rev-reset-pos').onclick = () => { zoom = 1; panX = 0; panY = 0; zoomInp.value = '1'; scheduleRedraw(); };
+    modalRoot.querySelector('#rev-rot-l').onclick = () => { rotationDeg = (rotationDeg + 270) % 360; panX = 0; panY = 0; scheduleRedraw(); };
+    modalRoot.querySelector('#rev-rot-r').onclick = () => { rotationDeg = (rotationDeg + 90) % 360; panX = 0; panY = 0; scheduleRedraw(); };
     if (frameBtn) {
       frameBtn.onclick = () => {
         aspectMode = aspectMode === 'slot' ? '16:9' : (aspectMode === '16:9' ? 'vertical' : 'slot');
         panX = 0; panY = 0;
-        redrawPreview();
+        scheduleRedraw();
       };
     }
     modalRoot.querySelector('#rev-close').onclick = () => {
       destroyed = true;
+      if (redrawRaf) { cancelAnimationFrame(redrawRaf); redrawRaf = 0; }
       modalRoot.innerHTML = '';
       if (onCancel) onCancel();
     };
@@ -269,6 +303,7 @@
     if (retakeBtn) {
       retakeBtn.onclick = () => {
         destroyed = true;
+        if (redrawRaf) { cancelAnimationFrame(redrawRaf); redrawRaf = 0; }
         onRetake();
       };
     }
@@ -276,8 +311,45 @@
       if (busy) return;
       busy = true;
       saveBtn.disabled = true;
-      saveBtn.textContent = 'Menyimpan HD...';
       try {
+        // PRD G11 + G15: Jika mode GPS dipilih & sinyal belum selesai mengunci saat tombol Simpan diketuk,
+        // tunggu kunci GPS aktif dengan total batas ketat 3 detik (tanpa timeout ganda!) agar responsif & akurat.
+        if (withGps && !curGps) {
+          saveBtn.textContent = 'Mengunci sinyal GPS...';
+          const deadline = Date.now() + 3000;
+          if (gpsPendingPromise) {
+            await Promise.race([gpsPendingPromise, new Promise((r) => setTimeout(r, 3000))]);
+          }
+          const remMs = deadline - Date.now();
+          if (!curGps && remMs > 250) {
+            curGps = await global.SitePhoto.getCurrentGpsPosition(remMs);
+          }
+          if (curGps) {
+            const acc = Math.round(curGps.accuracy || 0);
+            gpsChip.textContent = `GPS ${curGps.lat.toFixed(4)}, ${curGps.lng.toFixed(4)} (±${acc}m)`;
+            const [a, t] = await Promise.all([
+              curAddr
+                ? Promise.resolve(curAddr)
+                : Promise.race([global.SitePhoto.reverseGeocodeAddress(curGps.lat, curGps.lng), new Promise((r) => setTimeout(() => r(''), 1800))]),
+              curTile ? Promise.resolve(curTile) : global.SitePhoto.fetchSatelliteMapTile(curGps.lat, curGps.lng, 1800),
+            ]);
+            if (a) curAddr = a;
+            if (t) curTile = t;
+          } else {
+            const proceedWithoutGps = confirm(
+              'Sinyal GPS belum didapat dari perangkat (pastikan GPS & izin Lokasi browser aktif).\n\n' +
+              'Ketuk OK untuk tetap menyimpan foto TANPA GPS, atau Batal untuk mencoba mengunci GPS lagi.',
+            );
+            if (!proceedWithoutGps) {
+              busy = false;
+              saveBtn.disabled = false;
+              saveBtn.textContent = `✓ ${confirmLabel}`;
+              refreshGpsAndOverlay(8000);
+              return;
+            }
+          }
+        }
+        saveBtn.textContent = 'Menyimpan HD...';
         const cropRect = computeCropRect();
         const useGpsStamp = Boolean(withGps && curGps);
         const wm = useGpsStamp ? buildWatermarkObj(curGps, curAddr, projectTitle, slotLabel, captureTime) : null;
@@ -291,6 +363,7 @@
           jpegQuality: 0.94,
         });
         destroyed = true;
+        if (redrawRaf) { cancelAnimationFrame(redrawRaf); redrawRaf = 0; }
         modalRoot.innerHTML = '';
         if (onConfirm) onConfirm({ out, cropRect, gps: useGpsStamp ? curGps : null, address: curAddr, captureTime });
       } catch (e) {

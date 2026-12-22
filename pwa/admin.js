@@ -54,6 +54,9 @@
     loading: false,
     loadedOnce: false,
     pollTimer: null,
+    pollInFlight: false,
+    pollTicks: 0,
+    searchTimer: null,
     lastCtx: null,
     cloudTestResult: null,
   };
@@ -98,13 +101,18 @@
     if (adminState.pollTimer) return;
     adminState.pollTimer = setInterval(async () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (adminState.pollInFlight) return;
       const cur = adminState.lastCtx;
       if (!cur || !cur.client || !cur.client.currentUser || !cur.client.isAdmin()) {
         stopAdminPolling();
         return;
       }
+      adminState.pollInFlight = true;
+      adminState.pollTicks = (adminState.pollTicks || 0) + 1;
       try {
-        const subs = await cur.client.fetchSubmissions();
+        // PRD G15: Poll Firebase cepat tiap 5 dtk; sinkron Apps Script periodik (~30 dtk) agar tidak menumpuk request
+        const includeSheets = (adminState.pollTicks % 6) === 0;
+        const subs = await cur.client.fetchSubmissions({ includeSheets });
         const newlyArrived = [];
         for (const s of subs) {
           const prevUpd = adminState.seenMap.get(s.id);
@@ -135,8 +143,11 @@
             }
           }
         }
-      } catch (_) {}
-    }, 4000);
+      } catch (_) {
+      } finally {
+        adminState.pollInFlight = false;
+      }
+    }, 5000);
   }
 
   function openIncomingSubmissionPopup(ctx, sub) {
@@ -225,8 +236,8 @@
     render();
     try {
       const [subs, users] = await Promise.all([
-        client.fetchSubmissions(),
-        client.fetchAllUsers(),
+        client.fetchSubmissions({ includeSheets: true }),
+        client.fetchAllUsers({ forceRefresh: true, includeSheets: true }),
       ]);
       adminState.submissions = subs;
       adminState.users = users;
@@ -576,7 +587,35 @@
     }
     const sentTodayUsers = fieldUsers.filter((x) => todaySubsByUser.has(String(x.username || '').toLowerCase()));
     const notSentTodayUsers = fieldUsers.filter((x) => !todaySubsByUser.has(String(x.username || '').toLowerCase()));
-    const uniqueSubUsers = Array.from(new Set(adminState.submissions.map((s) => String(s.username || '').trim()).filter(Boolean))).sort();
+
+    // PRD G14: Gabungkan SELURUH akun dari Spreadsheet Siteengineer + Firebase DAN pengirim laporan yang sudah masuk
+    const pelaksanaMap = new Map();
+    for (const usr of adminState.users) {
+      const un = String((usr && usr.username) || '').trim();
+      if (!un) continue;
+      const key = un.toLowerCase();
+      const role = String((usr && usr.role) || 'user').toLowerCase();
+      if (role === 'admin' || role === 'superadmin') continue;
+      pelaksanaMap.set(key, {
+        username: un,
+        displayName: String((usr && usr.displayName) || un).trim(),
+        active: usr.active !== false,
+      });
+    }
+    for (const s of adminState.submissions) {
+      const un = String((s && s.username) || '').trim();
+      if (!un) continue;
+      const key = un.toLowerCase();
+      if (!pelaksanaMap.has(key)) {
+        pelaksanaMap.set(key, {
+          username: un,
+          displayName: String((s && s.displayName) || un).trim(),
+          active: true,
+        });
+      }
+    }
+    const pelaksanaFilterList = Array.from(pelaksanaMap.values())
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, 'id', { sensitivity: 'base' }));
 
     rootEl.innerHTML = `
       <div class="topbar ${themeCls}">
@@ -656,8 +695,14 @@
                 <option value="custom" ${adminState.programFilter === 'custom' ? 'selected' : ''}>Custom</option>
               </select>
               <select id="adm-user-filter" class="input" style="flex:1;min-width:140px">
-                <option value="all" ${adminState.userFilter === 'all' ? 'selected' : ''}>Semua Pelaksana</option>
-                ${uniqueSubUsers.map((un) => `<option value="${esc(un)}" ${adminState.userFilter === un ? 'selected' : ''}>@${esc(un)}</option>`).join('')}
+                <option value="all" ${adminState.userFilter === 'all' ? 'selected' : ''}>Semua Pelaksana (${pelaksanaFilterList.length})</option>
+                ${pelaksanaFilterList.map((p) => {
+                  const lbl = p.displayName && p.displayName.toLowerCase() !== p.username.toLowerCase()
+                    ? `${p.displayName} (@${p.username})${p.active ? '' : ' [Nonaktif]'}`
+                    : `@${p.username}${p.active ? '' : ' [Nonaktif]'}`;
+                  const sel = adminState.userFilter.toLowerCase() === p.username.toLowerCase() ? 'selected' : '';
+                  return `<option value="${esc(p.username)}" ${sel}>${esc(lbl)}</option>`;
+                }).join('')}
               </select>
             </div>
           </div>
@@ -789,10 +834,11 @@
         };
       });
 
-      // Filter tanpa full render -> fokus input terjaga 100%!
+      // Filter tanpa full render + debounce 120ms -> mengetik mulus & fokus input terjaga 100% (PRD G15)
       rootEl.querySelector('#adm-search').oninput = (e) => {
         adminState.search = e.target.value;
-        renderSubmissionListOnly(ctx);
+        clearTimeout(adminState.searchTimer);
+        adminState.searchTimer = setTimeout(() => renderSubmissionListOnly(ctx), 120);
       };
       rootEl.querySelector('#adm-prog').onchange = (e) => {
         adminState.programFilter = e.target.value;

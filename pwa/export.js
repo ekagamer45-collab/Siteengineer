@@ -564,7 +564,41 @@
   }
 
   /**
-   * Tampilkan sheet "Berkas Siap Disimpan" (andal di iPhone Standalone PWA untuk tombol Share Sheet
+   * PRD G10: Berbagi file ekspor (.xlsx & .pdf) lintas platform (Android Chrome & iPhone Safari).
+   * Beberapa browser Android/iOS menolak canShare untuk MIME panjang OOXML, sehingga otomatis fallback
+   * ke application/octet-stream (tetap berekstensi .xlsx) agar WhatsApp, Telegram, Gmail, Drive, Files menerima mulus.
+   */
+  async function shareExportFileCrossPlatform({ blob, filename, mimeType, title }) {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      const candidates = [mimeType];
+      if (mimeType && mimeType !== 'application/octet-stream') {
+        candidates.push('application/octet-stream');
+      }
+      for (const mt of candidates) {
+        try {
+          const file = new File([blob], filename, { type: mt || 'application/octet-stream' });
+          if (typeof navigator.canShare === 'function') {
+            let ok = false;
+            try { ok = navigator.canShare({ files: [file] }); } catch (_) { ok = false; }
+            if (!ok) continue;
+          }
+          await navigator.share({
+            files: [file],
+            title: title || filename,
+            text: `Laporan ${title || filename}`,
+          });
+          return { shared: true, mimeUsed: mt };
+        } catch (err) {
+          if (err && err.name === 'AbortError') return { shared: false, cancelled: true };
+        }
+      }
+    }
+    downloadBlob(blob, filename);
+    return { shared: false, fallbackDownloaded: true };
+  }
+
+  /**
+   * Tampilkan sheet "Berkas Siap Disimpan" (andal di Android & iPhone Standalone PWA untuk tombol Share Sheet
    * dengan gestur klik segar, tombol Unduh Langsung, serta tombol Buka Pratinjau untuk PDF maupun Excel .xlsx).
    */
   function showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary }) {
@@ -572,17 +606,7 @@
     const sizeText = formatFileSizeHuman(blob.size);
     const isPdf = filename.toLowerCase().endsWith('.pdf');
     const isXlsx = filename.toLowerCase().endsWith('.xlsx');
-    const canNativeShare = Boolean(
-      navigator.share &&
-      navigator.canShare &&
-      (() => {
-        try {
-          return navigator.canShare({ files: [new File([blob], filename, { type: mimeType })] });
-        } catch (_) {
-          return false;
-        }
-      })(),
-    );
+    const hasWebShare = Boolean(typeof navigator !== 'undefined' && typeof navigator.share === 'function');
 
     if (!modalRoot) {
       downloadBlob(blob, filename);
@@ -601,12 +625,14 @@
             <div class="muted" style="margin-top:4px">${esc(summary || title)} • <strong>${sizeText}</strong></div>
           </div>
           <div class="stack">
-            ${canNativeShare ? `<button id="dr-share" class="btn btn-primary btn-block">📤 Bagikan / Simpan ke File iPhone</button>` : ''}
-            <a id="dr-dl" href="${url}" download="${esc(filename)}" class="btn ${canNativeShare ? 'btn-outline' : 'btn-primary'} btn-block" style="text-decoration:none">⬇️ Unduh Langsung (${isPdf ? 'PDF' : 'Excel'})</a>
+            <button id="dr-share" type="button" class="btn btn-primary btn-block">📤 Bagikan ke WhatsApp / Aplikasi Lain (${isXlsx ? '.xlsx' : 'File'})</button>
+            <a id="dr-dl" href="${url}" download="${esc(filename)}" class="btn btn-outline btn-block" style="text-decoration:none">⬇️ Unduh Langsung (${isPdf ? 'PDF' : 'Excel'})</a>
             ${isPdf ? `<a href="${url}" target="_blank" rel="noopener" class="btn btn-soft btn-block" style="text-decoration:none">👁️ Buka Pratinjau PDF</a>` : ''}
             ${isXlsx ? `<button id="dr-xlsx-prev" type="button" class="btn btn-soft btn-block">👁️ Buka Pratinjau Excel (.xlsx)</button>` : ''}
           </div>
-          <div class="muted" style="font-size:12px">Tip iPhone: ketuk <strong>Bagikan / Simpan ke File iPhone</strong> untuk menyimpan ke aplikasi Files atau mengirim langsung lewat WhatsApp.</div>
+          <div class="muted" style="font-size:12px">${hasWebShare
+            ? 'Ketuk <strong>Bagikan ke WhatsApp / Aplikasi Lain</strong> untuk mengirim langsung lewat WhatsApp, Telegram, Email, Google Drive, atau Simpan ke File (Android &amp; iPhone).'
+            : 'Perangkat desktop: ketuk <strong>Bagikan</strong> atau <strong>Unduh Langsung</strong> untuk menyimpan berkas lalu kirim lewat aplikasi pilihan Anda.'}</div>
         </div>
       </div>`;
 
@@ -631,14 +657,7 @@
     const shareBtn = modalRoot.querySelector('#dr-share');
     if (shareBtn) {
       shareBtn.onclick = async () => {
-        try {
-          const file = new File([blob], filename, { type: mimeType });
-          await navigator.share({ files: [file], title: title || filename });
-        } catch (err) {
-          if (err && err.name !== 'AbortError') {
-            downloadBlob(blob, filename);
-          }
-        }
+        await shareExportFileCrossPlatform({ blob, filename, mimeType, title });
       };
     }
   }
@@ -3481,6 +3500,7 @@
     A4PageComposer,
     buildPdfBlobFromCanvases,
     prepareXlsxPhotoResolver,
+    shareExportFileCrossPlatform,
     showDownloadReadyModal,
     openXlsxPreviewModal,
     printInPage,

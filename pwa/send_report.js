@@ -468,20 +468,29 @@
         </div>
         <div class="fs-stage" id="fs-stage">
           ${list.length > 1 ? `<button id="fs-prev" class="fs-nav-btn fs-prev" ${idx <= 0 ? 'disabled' : ''}>${ico('chevLeft', 24)}</button>` : ''}
-          <img id="fs-img" src="${esc(curSrc)}" alt="${esc(cur.title || 'Foto')}" style="transform:translate(${panX}px,${panY}px) scale(${zoom})" />
+          <img id="fs-img" src="${esc(curSrc)}" alt="${esc(cur.title || 'Foto')}" decoding="async" style="transform:translate(${panX}px,${panY}px) scale(${zoom});will-change:transform" />
           ${list.length > 1 ? `<button id="fs-next" class="fs-nav-btn fs-next" ${idx >= list.length - 1 ? 'disabled' : ''}>${ico('chevRight', 24)}</button>` : ''}
         </div>
         <div class="fs-controls">
           <button id="fs-zout" class="cam-pill-btn">−</button>
-          <span style="font-size:13px;font-weight:700;min-width:48px;text-align:center">${Math.round(zoom * 100)}%</span>
+          <span id="fs-zval" style="font-size:13px;font-weight:700;min-width:48px;text-align:center">${Math.round(zoom * 100)}%</span>
           <button id="fs-zin" class="cam-pill-btn">+</button>
           <button id="fs-zrst" class="cam-pill-btn">Reset</button>
         </div>`;
 
+      // PRD G15: Perbarui transform zoom/pan secara in-place tanpa membongkar ulang DOM & re-decode gambar HD
+      let panRaf = 0;
+      const applyTransformInPlace = () => {
+        const img = host.querySelector('#fs-img');
+        if (img) img.style.transform = `translate(${panX}px,${panY}px) scale(${zoom})`;
+        const zv = host.querySelector('#fs-zval');
+        if (zv) zv.textContent = `${Math.round(zoom * 100)}%`;
+      };
+
       host.querySelector('#fs-close').onclick = destroy;
-      host.querySelector('#fs-zout').onclick = () => { zoom = Math.max(1, +(zoom - 0.5).toFixed(2)); if (zoom === 1) { panX = 0; panY = 0; } draw(); };
-      host.querySelector('#fs-zin').onclick = () => { zoom = Math.min(6, +(zoom + 0.5).toFixed(2)); draw(); };
-      host.querySelector('#fs-zrst').onclick = () => { zoom = 1; panX = 0; panY = 0; draw(); };
+      host.querySelector('#fs-zout').onclick = () => { zoom = Math.max(1, +(zoom - 0.5).toFixed(2)); if (zoom === 1) { panX = 0; panY = 0; } applyTransformInPlace(); };
+      host.querySelector('#fs-zin').onclick = () => { zoom = Math.min(6, +(zoom + 0.5).toFixed(2)); applyTransformInPlace(); };
+      host.querySelector('#fs-zrst').onclick = () => { zoom = 1; panX = 0; panY = 0; applyTransformInPlace(); };
       maybeUpgradeCurrentToHd(idx);
 
       const prevBtn = host.querySelector('#fs-prev');
@@ -491,18 +500,29 @@
 
       const shareBtn = host.querySelector('#fs-share');
       shareBtn.onclick = async () => {
+        const latestSrc = (list[idx] && list[idx].src) || curSrc;
         try {
-          if (navigator.share && curSrc.startsWith('data:')) {
-            const resp = await fetch(curSrc);
+          if (navigator.share && latestSrc.startsWith('data:')) {
+            const resp = await fetch(latestSrc);
             const blob = await resp.blob();
-            const file = new File([blob], `${safeSeg(cur.title || 'foto')}.jpg`, { type: blob.type || 'image/jpeg' });
-            if (navigator.canShare && navigator.canShare({ files: [file] })) {
-              await navigator.share({ title: cur.title || 'Foto Laporan', files: [file] });
-              return;
+            const mime = blob.type || 'image/jpeg';
+            const ext = mime.includes('png') ? 'png' : 'jpg';
+            const fname = `${safeSeg(cur.title || 'foto')}.${ext}`;
+            let file = new File([blob], fname, { type: mime });
+            if (navigator.canShare && !navigator.canShare({ files: [file] })) {
+              file = new File([blob], fname, { type: 'application/octet-stream' });
             }
+            await navigator.share({ title: cur.title || 'Foto Laporan', files: [file] });
+            return;
           }
-        } catch (_) {}
-        host.querySelector('#fs-dl').click();
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+        const dl = host.querySelector('#fs-dl');
+        if (dl) {
+          dl.href = latestSrc;
+          dl.click();
+        }
       };
 
       const delBtn = host.querySelector('#fs-del');
@@ -525,8 +545,12 @@
         if (!dragging || zoom <= 1) return;
         panX = e.clientX - sx;
         panY = e.clientY - sy;
-        const img = host.querySelector('#fs-img');
-        if (img) img.style.transform = `translate(${panX}px,${panY}px) scale(${zoom})`;
+        if (!panRaf) {
+          panRaf = requestAnimationFrame(() => {
+            panRaf = 0;
+            applyTransformInPlace();
+          });
+        }
       });
       stage.addEventListener('pointerup', () => { dragging = false; });
       stage.addEventListener('pointercancel', () => { dragging = false; });
@@ -628,7 +652,7 @@
                   <div class="slot-card filled" data-gidx="${vi}">
                     <div class="slot-thumb" data-gal-key="${esc(e.key)}">
                       ${src
-                        ? `<img src="${src}" alt="${esc(e.label)}" /><span class="slot-gps-tag" style="background:${hdCache[e.key] ? 'rgba(21,128,61,0.92)' : 'rgba(15,23,42,0.72)'}">${hdCache[e.key] ? 'HD Drive' : 'Preview'}</span>`
+                        ? `<img src="${src}" alt="${esc(e.label)}" loading="lazy" decoding="async" /><span class="slot-gps-tag" style="background:${hdCache[e.key] ? 'rgba(21,128,61,0.92)' : 'rgba(15,23,42,0.72)'}">${hdCache[e.key] ? 'HD Drive' : 'Preview'}</span>`
                         : `<div class="slot-empty">Memuat foto...<br/><strong>${esc(e.key)}</strong></div>`}
                     </div>
                     <div class="slot-body">
@@ -702,7 +726,20 @@
     if (!user) return;
     let avatarType = user.avatarType || 'male';
     let avatarBase64 = user.avatarBase64 || '';
+    let avatarHdDataUrl = '';
+    let avatarDriveId = user.avatarDriveId || '';
     let displayName = user.displayName || user.username || '';
+
+    // PRD G8: Pra-muat foto profil HD (1080x1080) dari IndexedDB / Google Drive begitu modal dibuka
+    if (avatarType === 'custom' && client && typeof client.ensureUserAvatarHd === 'function') {
+      client.ensureUserAvatarHd(user).then((hd) => {
+        if (hd && hd.length > 36000) {
+          avatarHdDataUrl = hd;
+          const avImg = modalRoot.querySelector('#bio-av-box img');
+          if (avImg) avImg.src = hd;
+        }
+      }).catch(() => {});
+    }
 
     const PROGRAM_META = [
       { id: 'revitalisasi', label: 'Revitalisasi', icon: 'school', color: '#1565C0' },
@@ -782,25 +819,50 @@
       modalRoot.querySelector('#bio-close').onclick = () => { modalRoot.innerHTML = ''; };
 
       const getHdAvatarUrl = async () => {
-        if (avatarType === 'custom' && avatarBase64) return `data:image/jpeg;base64,${avatarBase64}`;
+        if (avatarType === 'custom') {
+          if (avatarHdDataUrl && avatarHdDataUrl.startsWith('data:image/')) return avatarHdDataUrl;
+          if (client && typeof client.ensureUserAvatarHd === 'function') {
+            const hd = await client.ensureUserAvatarHd({ ...user, avatarType, avatarBase64, avatarDriveId });
+            if (hd) {
+              if (hd.length > 36000) avatarHdDataUrl = hd;
+              return hd;
+            }
+          }
+          if (avatarBase64) return `data:image/jpeg;base64,${avatarBase64}`;
+        }
         if (global.SiteIcons && global.SiteIcons.renderAvatarDataUrl) {
-          return await global.SiteIcons.renderAvatarDataUrl({ avatarType, avatarBase64 }, 720);
+          return await global.SiteIcons.renderAvatarDataUrl({ avatarType, avatarBase64 }, 1080);
         }
         return '';
       };
 
       const doZoom = async () => {
         const src = await getHdAvatarUrl();
-        if (src) openFullscreenPhotoModal({ modalRoot, src, title: `Profil ${displayName}` });
+        if (!src) return;
+        const isAlreadyHd = avatarType !== 'custom' || Boolean(avatarHdDataUrl && avatarHdDataUrl.length > 36000);
+        openFullscreenPhotoModal({
+          modalRoot,
+          client,
+          items: [{
+            src,
+            title: `Profil ${displayName}`,
+            _hdLoaded: isAlreadyHd,
+            loadHd: (!isAlreadyHd && avatarType === 'custom' && client && typeof client.ensureUserAvatarHd === 'function')
+              ? () => client.ensureUserAvatarHd({ ...user, avatarType, avatarBase64, avatarDriveId })
+              : null,
+            onHdLoaded: (hd) => { if (hd) avatarHdDataUrl = hd; },
+          }],
+        });
       };
       modalRoot.querySelector('#bio-zoom').onclick = doZoom;
       modalRoot.querySelector('#bio-av-box').onclick = doZoom;
       modalRoot.querySelector('#bio-dl').onclick = async () => {
         const src = await getHdAvatarUrl();
         if (!src) return;
+        const isJpg = src.startsWith('data:image/jpeg');
         const a = document.createElement('a');
         a.href = src;
-        a.download = `Profil_${safeSeg(user.username)}.png`;
+        a.download = `Profil_${safeSeg(user.username)}_HD.${isJpg ? 'jpg' : 'png'}`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -808,8 +870,8 @@
       };
 
       if (canEdit) {
-        modalRoot.querySelector('#bio-m').onclick = () => { avatarType = 'male'; draw(); };
-        modalRoot.querySelector('#bio-f').onclick = () => { avatarType = 'female'; draw(); };
+        modalRoot.querySelector('#bio-m').onclick = () => { avatarType = 'male'; avatarHdDataUrl = ''; draw(); };
+        modalRoot.querySelector('#bio-f').onclick = () => { avatarType = 'female'; avatarHdDataUrl = ''; draw(); };
         const inp = modalRoot.querySelector('#bio-file');
         modalRoot.querySelector('#bio-up').onclick = () => inp.click();
         inp.onchange = async () => {
@@ -821,19 +883,31 @@
               global.SiteCamera.openPhotoReviewModal({
                 modalRoot,
                 sourceCanvasOrImg: img,
-                slotLabel: 'Crop Foto Profil (1:1)',
+                slotLabel: 'Crop Foto Profil HD (1:1)',
                 projectTitle: displayName,
                 withGps: false,
                 initialAspect: 1,
                 onConfirm: async ({ out }) => {
-                  const resB64 = await global.SitePhoto.encodeAvatarFile(out.hdDataUrl);
-                  avatarBase64 = resB64;
+                  if (global.SitePhoto.encodeAvatarWithHd) {
+                    const enc = await global.SitePhoto.encodeAvatarWithHd(out.hdDataUrl);
+                    avatarBase64 = enc.thumbBase64;
+                    avatarHdDataUrl = enc.hdDataUrl;
+                  } else {
+                    avatarBase64 = await global.SitePhoto.encodeAvatarFile(out.hdDataUrl);
+                    avatarHdDataUrl = out.hdDataUrl;
+                  }
                   avatarType = 'custom';
                   draw();
                 },
               });
             } else {
-              avatarBase64 = await global.SitePhoto.encodeAvatarFile(f);
+              if (global.SitePhoto.encodeAvatarWithHd) {
+                const enc = await global.SitePhoto.encodeAvatarWithHd(f);
+                avatarBase64 = enc.thumbBase64;
+                avatarHdDataUrl = enc.hdDataUrl;
+              } else {
+                avatarBase64 = await global.SitePhoto.encodeAvatarFile(f);
+              }
               avatarType = 'custom';
               draw();
             }
@@ -846,13 +920,17 @@
           const finalName = (displayName || '').trim() || user.username;
           try {
             if (client.currentUser && user.id === client.currentUser.id) {
-              await client.updateOwnProfile({ displayName: finalName, avatarType, avatarBase64 });
+              await client.updateOwnProfile({ displayName: finalName, avatarType, avatarBase64, avatarHdDataUrl });
             } else {
-              await client.upsertUserCloud({ ...user, displayName: finalName, avatarType, avatarBase64 });
+              let drvId = avatarDriveId;
+              if (avatarType === 'custom' && avatarHdDataUrl && typeof client.saveUserAvatarHd === 'function') {
+                drvId = await client.saveUserAvatarHd(user, avatarHdDataUrl);
+              }
+              await client.upsertUserCloud({ ...user, displayName: finalName, avatarType, avatarBase64, avatarDriveId: drvId });
             }
             modalRoot.innerHTML = '';
             if (onSaved) onSaved();
-            onToast('Profil & avatar berhasil diperbarui ke Cloud!');
+            onToast('Profil & foto profil HD berhasil diperbarui ke Cloud!');
           } catch (err) {
             onToast(`Gagal menyimpan profil: ${err && err.message ? err.message : err}`, 'err');
           }
