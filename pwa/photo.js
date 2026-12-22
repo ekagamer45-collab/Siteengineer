@@ -944,7 +944,7 @@
       cropRect = null,
       mapTileImg = null,
       longSide = 2048,
-      jpegQuality = 0.94,
+      jpegQuality = 0.95,
       forceLongSide = false,
     } = options;
 
@@ -1042,9 +1042,11 @@
     return (canvas.toDataURL('image/jpeg', 0.72).split(',')[1]) || '';
   }
 
-  /** Optimasi ulang dataUrl foto untuk ekspor Excel/PDF sesuai preset kualitas & batas ukuran tanpa buram (PRD G3+G6) */
-  async function reencodeDataUrlForExport(dataUrl, { maxLongSide = 2048, quality = 0.94 } = {}) {
+  /** Optimasi ulang dataUrl foto untuk ekspor Excel/PDF sesuai preset kualitas & batas ukuran tanpa buram (PRD G3+G6+G19) */
+  async function reencodeDataUrlForExport(dataUrl, { maxLongSide = 2048, quality = 0.95 } = {}) {
     if (!dataUrl || typeof dataUrl !== 'string') return '';
+    // PRD G19: Pada mode 100% Asli (quality >= 0.99), bypass langsung tanpa kompresi ulang (0ms!)
+    if (Number(quality) >= 0.99) return dataUrl;
     try {
       const img = await loadImageFromDataUrl(dataUrl);
       const sw = img.naturalWidth || img.width;
@@ -1192,32 +1194,134 @@
   }
 
   /**
-   * PRD G8: Hasilkan DUA versi foto profil sekaligus:
-   * - thumbBase64: 360x360 (<=36KB) kompatibel penuh Google Sheets & Android
-   * - hdDataUrl / hdBase64: hingga 1080x1080 JPEG q=0.94 tajam untuk pratinjau penuh & ekspor/unduh!
+   * PRD G16 + G17: Peningkatan ketajaman & upscale progresif foto lama dari APK Android
+   * (bila foto lama benar-benar belum memiliki file asli di Google Drive / RTDB HD):
+   * - Upscale progresif multi-tahap (maks 1.6x per tahap agar bebas kotak piksel kasar) hingga `minLongSide`
+   * - Unsharp Mask terkalibrasi (menajamkan tepi objek & teks stempel GPS tanpa noise/halo berlebihan)
+   * - Encode JPEG kualitas 92%–95% sehingga foto lama tampak jelas & layak baca di preview maupun ekspor.
    */
-  async function encodeAvatarWithHd(fileOrImg, cropRect = null) {
+  async function enhanceLegacyPhotoToHd(dataUrlOrImg, { minLongSide = 1280, maxLongSide = 1600, quality = 0.92, sharpenAmount = 0.42 } = {}) {
+    if (!dataUrlOrImg) return '';
+    try {
+      const img = (dataUrlOrImg instanceof HTMLImageElement || dataUrlOrImg instanceof HTMLCanvasElement)
+        ? dataUrlOrImg
+        : await loadImageFromDataUrl(dataUrlOrImg);
+      const sw = img.naturalWidth || img.width || 0;
+      const sh = img.naturalHeight || img.height || 0;
+      if (!sw || !sh) return typeof dataUrlOrImg === 'string' ? dataUrlOrImg : '';
+
+      const curLong = Math.max(sw, sh);
+      const targetLong = curLong >= minLongSide
+        ? Math.min(curLong, maxLongSide)
+        : Math.min(maxLongSide, minLongSide);
+      const scale = targetLong / curLong;
+      const tw = Math.max(1, Math.round(sw * scale));
+      const th = Math.max(1, Math.round(sh * scale));
+
+      // Progressive upscale (maks 1.6x per langkah) agar tidak pecah/blocky di WebKit/Chromium
+      let curCanvas = document.createElement('canvas');
+      curCanvas.width = sw;
+      curCanvas.height = sh;
+      let cctx = curCanvas.getContext('2d');
+      cctx.imageSmoothingEnabled = true;
+      cctx.imageSmoothingQuality = 'high';
+      cctx.drawImage(img, 0, 0, sw, sh);
+
+      let cw = sw;
+      let ch = sh;
+      while (cw < tw || ch < th) {
+        const nextW = cw < tw ? Math.min(tw, Math.round(cw * 1.55)) : tw;
+        const nextH = ch < th ? Math.min(th, Math.round(ch * 1.55)) : th;
+        const step = document.createElement('canvas');
+        step.width = nextW;
+        step.height = nextH;
+        const sctx = step.getContext('2d');
+        sctx.imageSmoothingEnabled = true;
+        sctx.imageSmoothingQuality = 'high';
+        sctx.drawImage(curCanvas, 0, 0, cw, ch, 0, 0, nextW, nextH);
+        curCanvas.width = 1;
+        curCanvas.height = 1;
+        curCanvas = step;
+        cw = nextW;
+        ch = nextH;
+      }
+
+      // Terapkan Unsharp Mask 3x3 ringan + penyeimbangan kontras mikro (khusus jika sumber asli resolusi rendah)
+      const amt = Math.max(0, Math.min(0.75, Number(sharpenAmount) || 0));
+      if (amt > 0.01 && cw <= 1800 && ch <= 1800) {
+        const ctx = curCanvas.getContext('2d');
+        const imgData = ctx.getImageData(0, 0, cw, ch);
+        const src = imgData.data;
+        const copy = new Uint8ClampedArray(src);
+        const stride = cw * 4;
+        for (let y = 1; y < ch - 1; y++) {
+          const rowOff = y * stride;
+          for (let x = 1; x < cw - 1; x++) {
+            const idx = rowOff + x * 4;
+            for (let c = 0; c < 3; c++) {
+              const p = idx + c;
+              const center = copy[p];
+              const blur = (
+                copy[p - stride - 4] + copy[p - stride] * 2 + copy[p - stride + 4] +
+                copy[p - 4] * 2 + center * 4 + copy[p + 4] * 2 +
+                copy[p + stride - 4] + copy[p + stride] * 2 + copy[p + stride + 4]
+              ) >> 4;
+              const diff = center - blur;
+              // Threshold kecil (3) agar area langit/dinding polos tidak berbintik (anti-noise)
+              if (diff > 3 || diff < -3) {
+                const v = center + diff * amt * 1.65;
+                src[p] = v < 0 ? 0 : (v > 255 ? 255 : v);
+              }
+            }
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+      }
+
+      const outUrl = curCanvas.toDataURL('image/jpeg', Math.max(0.85, Math.min(0.98, Number(quality) || 0.92)));
+      curCanvas.width = 1;
+      curCanvas.height = 1;
+      return outUrl;
+    } catch (_) {
+      return typeof dataUrlOrImg === 'string' ? dataUrlOrImg : '';
+    }
+  }
+
+  /**
+   * PRD G8 + G17: Hasilkan DUA versi foto profil sekaligus:
+   * - thumbBase64: 360x360 (<=36KB) kompatibel penuh Google Sheets & Android
+   * - hdDataUrl / hdBase64: hingga 1440x1440 JPEG kualitas 95% (q=0.95) tajam untuk pratinjau penuh & ekspor!
+   */
+  async function encodeAvatarWithHd(fileOrImg, cropRect = null, { preserveDataUrl = '' } = {}) {
     const img = (fileOrImg instanceof HTMLImageElement || fileOrImg instanceof HTMLCanvasElement)
       ? fileOrImg
       : (await loadImageFromFile(fileOrImg)).img;
     const rawW = img.naturalWidth || img.width || 1080;
     const rawH = img.naturalHeight || img.height || 1080;
     const minSide = Math.min(rawW, rawH);
-    const hdSize = Math.min(1080, Math.max(minSide, 720));
+    const hdSize = Math.min(1440, Math.max(minSide, 1080));
 
-    const hdCanvas = document.createElement('canvas');
-    hdCanvas.width = hdSize;
-    hdCanvas.height = hdSize;
-    const hctx = hdCanvas.getContext('2d');
-    hctx.imageSmoothingEnabled = true;
-    hctx.imageSmoothingQuality = 'high';
-    hctx.fillStyle = '#FFFFFF';
-    hctx.fillRect(0, 0, hdSize, hdSize);
-    drawCenteredCroppedImage(hctx, img, hdSize, hdSize, cropRect);
-    const hdDataUrl = hdCanvas.toDataURL('image/jpeg', 0.94);
+    let hdDataUrl = '';
+    if (preserveDataUrl && typeof preserveDataUrl === 'string' && preserveDataUrl.startsWith('data:image/jpeg') && rawW === rawH && rawW >= 720 && !cropRect) {
+      // Single-pass anti double-compression: langsung pakai hasil crop 95% dari modal crop!
+      hdDataUrl = preserveDataUrl;
+    } else {
+      const hdCanvas = document.createElement('canvas');
+      hdCanvas.width = hdSize;
+      hdCanvas.height = hdSize;
+      const hctx = hdCanvas.getContext('2d');
+      hctx.imageSmoothingEnabled = true;
+      hctx.imageSmoothingQuality = 'high';
+      hctx.fillStyle = '#FFFFFF';
+      hctx.fillRect(0, 0, hdSize, hdSize);
+      drawCenteredCroppedImage(hctx, img, hdSize, hdSize, cropRect);
+      hdDataUrl = hdCanvas.toDataURL('image/jpeg', 0.95);
+      hdCanvas.width = 1;
+      hdCanvas.height = 1;
+      releaseTempCanvases();
+    }
     const hdBase64 = hdDataUrl.split(',')[1] || '';
-
-    const thumbBase64 = await encodeAvatarFile(hdCanvas, null);
+    const thumbBase64 = await encodeAvatarFile(img, cropRect);
     return { width: hdSize, height: hdSize, hdDataUrl, hdBase64, thumbBase64 };
   }
 
@@ -1238,6 +1342,7 @@
     loadImageFromDataUrl,
     validateImageFileOnly,
     reencodeDataUrlForExport,
+    enhanceLegacyPhotoToHd,
     encodeProcessedCanvasOrImage,
     encodeProcessedSlotPhoto,
     encodeThumbnailFromDataUrl,

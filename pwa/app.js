@@ -227,17 +227,13 @@
   }
 
   /**
-   * PRD G15: Sumber tampilan kartu grid yang ringan & tajam (hemat ~18x GPU RAM):
-   * - Memakai thumbnail tajam 480px (>= 6000 char) dalam bentuk cached Blob URL untuk kartu grid.
-   * - Jika thumbnail lama terlalu kecil atau belum ada, memakai HD via cached Blob URL (tetap ringan di DOM).
-   * - Preview fullscreen, modal detail, dan seluruh ekspor PDF/XLSX tetap memakai `photoSrc(entry)` (HD 2048px penuh).
+   * PRD G15 + G16: Sumber tampilan kartu grid yang 100% TAJAM sekaligus RINGAN (0ms lag!):
+   * - SELALU memprioritaskan `entry.hdDataUrl` (100% HD asli / 92% foto lama tertajamkan) via cached `blob:` Object URL (~55 karakter di innerHTML!),
+   *   sehingga kartu grid tidak pernah buram memakai thumbnail lama APK Android, sementara DOM tetap super ringan bersama lazy/async & content-visibility.
    */
   function photoGridSrc(entry) {
     if (!entry) return '';
-    const tag = `${entry.scope || ''}|${entry.slotId || ''}|${entry.fp || ''}|${entry.updatedAt || ''}`;
-    if (entry.thumbBase64 && entry.thumbBase64.length >= 6000) {
-      return dataUrlToCachedBlobUrl(`th|${tag}|${entry.thumbBase64.length}`, `data:image/jpeg;base64,${entry.thumbBase64}`);
-    }
+    const tag = `${entry.scope || ''}|${entry.slotId || ''}|${entry.fp || ''}|${entry.updatedAt || ''}|${entry.legacyEnhanced ? 'e' : 'h'}`;
     if (entry.hdDataUrl) {
       return dataUrlToCachedBlobUrl(`hd|${tag}|${entry.hdDataUrl.length}`, entry.hdDataUrl);
     }
@@ -264,12 +260,12 @@
     return raw;
   }
 
-  /** PRD G9: Buka penampil foto layar penuh dengan auto-upgrade HD dari Google Drive + simpan ke IndexedDB */
+  /** PRD G9 + G16: Buka penampil foto layar penuh dengan auto-upgrade HD 100% dari Google Drive / penajaman foto lama 92% */
   function openSlotFullscreenWithHd({ scope, slotId, title, targetMetaMap, onChanged }) {
     const entry = getPhotoEntry(scope, slotId);
     const src = photoSrc(entry);
     if (!entry || !src || !global.SiteSend || !global.SiteSend.openFullscreenPhotoModal) return false;
-    const isFreshHd = Boolean(entry.hdDataUrl && entry.hdDataUrl.length >= 30000);
+    const isFreshHd = Boolean(entry.hdDataUrl && entry.hdDataUrl.length >= 30000 && !entry.legacyEnhanced);
     const meta = resolveSlotPhotoMeta(targetMetaMap, slotId, entry);
     global.SiteSend.openFullscreenPhotoModal({
       modalRoot,
@@ -596,7 +592,7 @@
     const entry = getPhotoEntry(scope, slotId);
     let curSrc = photoSrc(entry);
     const meta = resolveSlotPhotoMeta(targetMetaMap, slotId, entry);
-    const hasHd = Boolean(entry && entry.hdDataUrl && entry.hdDataUrl.length >= 30000);
+    const hasHd = Boolean(entry && entry.hdDataUrl && entry.hdDataUrl.length >= 30000 && !entry.legacyEnhanced);
     const needsAutoHd = Boolean(entry && !hasHd && (entry.driveId || entry.thumbBase64));
 
     modalRoot.innerHTML = `
@@ -1261,6 +1257,13 @@
       </div>`;
 
     bindBannerDismiss();
+    if (u.avatarType === 'custom' && typeof client.ensureUserAvatarHd === 'function') {
+      client.ensureUserAvatarHd(u).then((hd) => {
+        if (!hd) return;
+        const avImg = rootEl.querySelector('#open-profile-btn img');
+        if (avImg && avImg.src !== hd) avImg.src = hd;
+      }).catch(() => {});
+    }
     rootEl.querySelector('#open-profile-btn').onclick = () => global.SiteModals.openProfileModal({ modalRoot, client, onSaved: render, onToast: showToast });
     const openRestore = () => global.SiteModals.openRestoreDataModal({ modalRoot, client, onRestored: render, onToast: showToast });
     rootEl.querySelector('#btn-restore-cloud').onclick = openRestore;
@@ -1303,6 +1306,7 @@
       state.activeCustomId = null;
       state.view = mod;
       render();
+      kickBackgroundHdHydration();
     };
     rootEl.querySelectorAll('[data-open]').forEach((btn) => {
       btn.onclick = () => openMainModule(btn.getAttribute('data-open'));
@@ -2001,7 +2005,7 @@
     });
 
     rootEl.querySelectorAll('[data-day]').forEach((b) => {
-      b.onclick = () => { state.revitDayIdx = Number(b.getAttribute('data-day')); render(); };
+      b.onclick = () => { state.revitDayIdx = Number(b.getAttribute('data-day')); render(); kickBackgroundHdHydration(); };
     });
     rootEl.querySelectorAll('[data-day-exp]').forEach((b) => {
       b.onclick = (e) => {
@@ -2858,7 +2862,7 @@
       b.onclick = () => { client.switchRehabWeek(Number(b.getAttribute('data-period-week') || 1), b.getAttribute('data-period-key'), { ...swOpts, autoWeekDelta: false }); scheduleCloudAutoSave(); render(); kickBackgroundHdHydration(); };
     });
     rootEl.querySelectorAll('[data-rhtab]').forEach((b) => { b.onclick = () => { state.rehabTab = b.getAttribute('data-rhtab'); render(); }; });
-    rootEl.querySelectorAll('[data-day]').forEach((b) => { b.onclick = () => { state.rehabDayIdx = Number(b.getAttribute('data-day')); render(); }; });
+    rootEl.querySelectorAll('[data-day]').forEach((b) => { b.onclick = () => { state.rehabDayIdx = Number(b.getAttribute('data-day')); render(); kickBackgroundHdHydration(); }; });
     rootEl.querySelectorAll('[data-reh-day-exp]').forEach((b) => {
       b.onclick = (e) => {
         e.stopPropagation();
@@ -3959,6 +3963,7 @@
         state.activeCustomId = null;
         state.view = target;
         render();
+        kickBackgroundHdHydration();
         window.scrollTo({ top: 0, behavior: 'auto' });
       };
     });

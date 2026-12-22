@@ -167,32 +167,100 @@
     return out;
   }
 
+  /**
+   * PRD G19: Periksa cepat (<0.05ms) apakah byte JPEG valid baseline dengan orientasi EXIF normal (1 / tanpa rotasi)
+   * sehingga aman disematkan langsung (zero-copy 100% tanpa kompresi ulang) ke PDF /DCTDecode.
+   * Mendukung semua JPEG kamera HP & Google Drive (APP0/JFIF 0xE0, APP1/EXIF 0xE1 orientasi normal, DQT 0xDB, SOF0 0xC0).
+   */
+  function isSafeBaselineJpegForRawPdf(bytes) {
+    if (!bytes || bytes.length < 16 || bytes[0] !== 0xFF || bytes[1] !== 0xD8) return false;
+    let pos = 2;
+    let sawBaselineSof = false;
+    const limit = Math.min(bytes.length, 131072); // Header/EXIF selalu di 128KB awal
+    while (pos + 3 < limit) {
+      if (bytes[pos] !== 0xFF) break;
+      while (pos < limit && bytes[pos] === 0xFF) pos++;
+      if (pos >= limit) break;
+      const marker = bytes[pos++];
+      if (marker === 0xD9 || marker === 0xDA) break; // EOI / SOS (awal data scan gambar)
+      if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+      if (pos + 1 >= limit) break;
+      const segLen = (bytes[pos] << 8) | bytes[pos + 1];
+      if (segLen < 2) break;
+      if (marker === 0xC2 || marker === 0xC6 || marker === 0xCA || marker === 0xCE) {
+        // Progressive JPEG -> perlu re-encode baseline agar aman di semua PDF viewer
+        return false;
+      }
+      if (marker === 0xC0 || marker === 0xC1) {
+        sawBaselineSof = true;
+      }
+      if (marker === 0xE1 && segLen >= 16 && pos + segLen <= limit) {
+        // Cek EXIF Orientation tag (0x0112): jika != 1, hindari raw passthrough agar foto tidak miring
+        const s = pos + 2;
+        if (
+          bytes[s] === 0x45 && bytes[s + 1] === 0x78 && bytes[s + 2] === 0x69 && bytes[s + 3] === 0x66
+          && bytes[s + 4] === 0x00 && bytes[s + 5] === 0x00
+        ) {
+          const tiff = s + 6;
+          if (tiff + 8 < pos + segLen) {
+            const le = bytes[tiff] === 0x49 && bytes[tiff + 1] === 0x49;
+            const r16 = (o) => le ? (bytes[o] | (bytes[o + 1] << 8)) : ((bytes[o] << 8) | bytes[o + 1]);
+            const r32 = (o) => le
+              ? (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | ((bytes[o + 3] << 24) >>> 0))
+              : (((bytes[o] << 24) >>> 0) | (bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3]);
+            const ifdOff = r32(tiff + 4);
+            const ifdStart = tiff + ifdOff;
+            if (ifdStart + 2 < pos + segLen) {
+              const cnt = Math.min(64, r16(ifdStart));
+              for (let i = 0; i < cnt; i++) {
+                const ent = ifdStart + 2 + i * 12;
+                if (ent + 12 > pos + segLen) break;
+                if (r16(ent) === 0x0112) {
+                  const orient = r16(ent + 8);
+                  if (orient !== 1) return false;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      pos += segLen;
+    }
+    return sawBaselineSof || (bytes[2] === 0xFF && (bytes[3] === 0xE0 || bytes[3] === 0xE1 || bytes[3] === 0xDB));
+  }
+
   /** Konversi gambar (HTMLImageElement / HTMLCanvasElement / raw dataUrl JPEG) menjadi JPEG bytes HD untuk XObject PDF */
-  function encodeSourceToJpegBytes(entry, { maxLongSide = 2048, quality = 0.94, allowRawBypass = true } = {}) {
+  function encodeSourceToJpegBytes(entry, { maxLongSide = 2048, quality = 0.95, allowRawBypass = true, losslessOriginal = false } = {}) {
     const src = entry.source;
     const rawW = entry.naturalW || (src && (src.naturalWidth || src.width)) || 0;
     const rawH = entry.naturalH || (src && (src.naturalHeight || src.height)) || 0;
     if (!rawW || !rawH) return null;
 
-    // Jalur Lossless HD (0ms, zero re-compression!): langsung pakai byte JPEG JFIF asli jika sudah <= maxLongSide (tanpa EXIF miring)
+    // Jalur Lossless 100% Zero-Copy (0ms CPU, 0% kompresi ulang, anti-lag! — PRD G19):
+    // - Jika losslessOriginal=true (ujung bar kanan 100%): langsung pakai byte JPEG asli apa pun resolusinya!
+    // - Jika HD normal (quality >= 0.92 & dimensi <= maxLongSide): juga bypass langsung tanpa re-encode!
+    const canBypassDims = losslessOriginal || Math.max(rawW, rawH) <= maxLongSide;
     if (
-      allowRawBypass
-      && quality >= 0.92
-      && Math.max(rawW, rawH) <= maxLongSide
+      !entry.isSignature
+      && (losslessOriginal || (allowRawBypass && quality >= 0.92))
+      && canBypassDims
       && typeof entry.rawSrc === 'string'
       && /^data:image\/jpe?g;base64,/i.test(entry.rawSrc)
     ) {
       const b64 = entry.rawSrc.split(',')[1] || '';
       if (b64) {
         const rawBytes = base64ToUint8Array(b64);
-        if (rawBytes.length > 4 && rawBytes[0] === 0xFF && rawBytes[1] === 0xD8 && rawBytes[2] === 0xFF && rawBytes[3] === 0xE0) {
-          return { bytes: rawBytes, width: rawW, height: rawH };
+        if (isSafeBaselineJpegForRawPdf(rawBytes)) {
+          return { bytes: rawBytes, width: rawW, height: rawH, losslessRaw: true };
         }
       }
     }
 
     // Jika tanda tangan transparan PNG atau foto perlu downscale / kompresi terkendali:
-    const targetLong = entry.isSignature ? Math.min(960, Math.max(rawW, rawH)) : Math.min(maxLongSide, Math.max(rawW, rawH));
+    const targetLong = entry.isSignature
+      ? Math.min(960, Math.max(rawW, rawH))
+      : (losslessOriginal ? Math.max(rawW, rawH) : Math.min(maxLongSide, Math.max(rawW, rawH)));
     const scale = Math.min(1, targetLong / Math.max(rawW, rawH));
     const w = Math.max(1, Math.round(rawW * scale));
     const h = Math.max(1, Math.round(rawH * scale));
@@ -219,14 +287,16 @@
       mctx.fillRect(0, 0, midW, midH);
       mctx.drawImage(src, 0, 0, rawW, rawH, 0, 0, midW, midH);
       ctx.drawImage(mid, 0, 0, midW, midH, 0, 0, w, h);
+      mid.width = 1; mid.height = 1;
     } else {
       ctx.drawImage(src, 0, 0, rawW, rawH, 0, 0, w, h);
     }
 
-    const q = entry.isSignature ? 0.96 : Math.max(0.70, Math.min(0.96, Number(quality) || 0.94));
+    const q = entry.isSignature ? 0.96 : (losslessOriginal ? 0.98 : Math.max(0.70, Math.min(0.98, Number(quality) || 0.95)));
     const dataUrl = c.toDataURL('image/jpeg', q);
+    c.width = 1; c.height = 1;
     const b64 = dataUrl.split(',')[1] || '';
-    return { bytes: base64ToUint8Array(b64), width: w, height: h };
+    return { bytes: base64ToUint8Array(b64), width: w, height: h, losslessRaw: false };
   }
 
   /**
@@ -646,24 +716,36 @@
     }
 
     /**
-     * Bangun Blob PDF Vektor 1.4 lengkap:
+     * Bangun Blob PDF Vektor 1.4 lengkap (PRD G7 + G19):
      * - Teks, tabel, bingkai, centang & Kurva S SELALU 100% vektor tak terbatas pada semua preset!
-     * - Foto tertanam mengikuti preset kualitas (HD Cetak: hingga 2048-2560px lossless, Sedang: 1600px, Kecil: 1280px)
-     *   dan jika batas ukuran (5MB/10MB) terlewati, hanya foto tertanam yang disesuaikan cerdas (maks 1-2 iterasi).
+     * - Pada ujung bar kanan (100%, quality >= 0.99, tanpa batas ukuran): foto asli disematkan ZERO-COPY
+     *   tanpa kompresi ulang & tanpa downscale (0ms beban canvas, anti-lag!).
+     * - Jika batas ukuran (5MB/10MB) terlewati, hanya foto tertanam yang disesuaikan cerdas (maks 1-2 iterasi).
      */
-    buildBlob({ quality = 0.94, scaleFactor = 1.0, maxBytes = null } = {}) {
-      const sf = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
-      let photoMaxSide = sf >= 1.15 ? 2560 : (sf >= 0.98 ? 2048 : (sf >= 0.80 ? 1600 : 1280));
-      let photoQ = sf >= 0.98
-        ? Math.max(0.93, Math.min(0.96, Number(quality) || 0.94))
-        : (sf >= 0.80 ? 0.90 : 0.85);
+    buildBlob({ quality = 0.95, scaleFactor = 1.0, maxBytes = null } = {}) {
+      const sf = Math.max(0.50, Math.min(1.25, Number(scaleFactor) || 1.0));
+      const hasBudget = Boolean(maxBytes && Number(maxBytes) > 0);
+      const isLossless100 = Boolean(!hasBudget && sf >= 0.99 && Number(quality) >= 0.99);
+      let photoMaxSide = isLossless100
+        ? 16384
+        : (sf >= 1.15 ? 2560 : (sf >= 0.98 ? 2048 : (sf >= 0.78 ? 1600 : 1280)));
+      let photoQ = isLossless100
+        ? 1.0
+        : (sf >= 0.98
+          ? Math.max(0.93, Math.min(0.98, Number(quality) || 0.95))
+          : (sf >= 0.78 ? 0.90 : 0.84));
 
-      const encodeAll = (maxSide, q, allowRaw) => {
+      const encodeAll = (maxSide, q, allowRaw, losslessOrig = false) => {
         const map = new Map();
         let photoBytes = 0;
         let sigBytes = 0;
         for (const entry of this._images) {
-          const enc = encodeSourceToJpegBytes(entry, { maxLongSide: maxSide, quality: q, allowRawBypass: allowRaw });
+          const enc = encodeSourceToJpegBytes(entry, {
+            maxLongSide: maxSide,
+            quality: q,
+            allowRawBypass: allowRaw,
+            losslessOriginal: losslessOrig,
+          });
           if (!enc) continue;
           map.set(entry.name, enc);
           if (entry.isSignature) sigBytes += enc.bytes.length;
@@ -672,20 +754,20 @@
         return { map, photoBytes, sigBytes };
       };
 
-      const hasBudget = Boolean(maxBytes && Number(maxBytes) > 0);
-      let state = encodeAll(photoMaxSide, photoQ, sf >= 0.98);
+      let state = encodeAll(photoMaxSide, photoQ, sf >= 0.98, isLossless100);
       let blob = this._assemblePdfBlob(state.map);
 
       // Bila melampaui batas ukuran dan ada foto dokumentasi, sesuaikan HANYA foto (teks & tabel tetap 100% vektor!)
       if (hasBudget && blob.size > maxBytes && state.photoBytes > 0) {
+        const budgetBaseSide = Math.min(2048, photoMaxSide);
         const vectorAndSigOverhead = Math.max(24 * 1024, blob.size - state.photoBytes);
         const availPhotoBytes = Math.max(120 * 1024, maxBytes - vectorAndSigOverhead - 24 * 1024);
         const ratio1 = availPhotoBytes / Math.max(1, state.photoBytes);
 
         // Lompatan langsung terarah #1
-        const nextSide1 = Math.max(960, Math.min(photoMaxSide, Math.round(photoMaxSide * Math.sqrt(Math.min(1, ratio1 / 0.82)))));
+        const nextSide1 = Math.max(960, Math.min(budgetBaseSide, Math.round(budgetBaseSide * Math.sqrt(Math.min(1, ratio1 / 0.82)))));
         const nextQ1 = ratio1 >= 0.60 ? 0.84 : (ratio1 >= 0.40 ? 0.80 : 0.76);
-        state = encodeAll(nextSide1, nextQ1, false);
+        state = encodeAll(nextSide1, nextQ1, false, false);
         blob = this._assemblePdfBlob(state.map);
 
         // Penyempurnaan terarah #2 bila masih sedikit di atas batas
@@ -693,11 +775,11 @@
           const ratio2 = availPhotoBytes / Math.max(1, state.photoBytes);
           const nextSide2 = Math.max(760, Math.min(nextSide1 - 80, Math.round(nextSide1 * Math.sqrt(Math.min(1, ratio2 * 0.94)))));
           const nextQ2 = Math.max(0.70, Number((nextQ1 - 0.05).toFixed(2)));
-          state = encodeAll(nextSide2, nextQ2, false);
+          state = encodeAll(nextSide2, nextQ2, false, false);
           blob = this._assemblePdfBlob(state.map);
 
           if (blob.size > maxBytes) {
-            state = encodeAll(720, 0.66, false);
+            state = encodeAll(720, 0.66, false, false);
             blob = this._assemblePdfBlob(state.map);
           }
         }

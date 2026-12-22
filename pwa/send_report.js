@@ -730,7 +730,7 @@
     let avatarDriveId = user.avatarDriveId || '';
     let displayName = user.displayName || user.username || '';
 
-    // PRD G8: Pra-muat foto profil HD (1080x1080) dari IndexedDB / Google Drive begitu modal dibuka
+    // PRD G8 + G17: Pra-muat foto profil HD 95% dari IndexedDB / Firebase RTDB / Google Drive / Enhancer APK begitu modal dibuka
     if (avatarType === 'custom' && client && typeof client.ensureUserAvatarHd === 'function') {
       client.ensureUserAvatarHd(user).then((hd) => {
         if (hd && hd.length > 36000) {
@@ -757,9 +757,9 @@
     }
 
     function draw() {
-      const avHtml = global.SiteIcons
-        ? global.SiteIcons.renderUserAvatarHtml({ avatarType, avatarBase64 }, 96)
-        : '';
+      const avHtml = (avatarType === 'custom' && avatarHdDataUrl)
+        ? `<img src="${avatarHdDataUrl}" alt="Avatar HD" style="width:96px;height:96px;object-fit:cover;display:block" />`
+        : (global.SiteIcons ? global.SiteIcons.renderUserAvatarHtml({ avatarType, avatarBase64 }, 96) : '');
       const roleLabel = user.role === 'superadmin' ? 'Superadmin' : (user.role === 'admin' ? 'Admin Monitoring' : 'Pelaksana Lapangan');
       const roleBg = user.role === 'superadmin' ? '#EDE9FE;color:#5B21B6' : (user.role === 'admin' ? '#DBEAFE;color:#1E40AF' : '#DCFCE7;color:#166534');
 
@@ -883,13 +883,17 @@
               global.SiteCamera.openPhotoReviewModal({
                 modalRoot,
                 sourceCanvasOrImg: img,
-                slotLabel: 'Crop Foto Profil HD (1:1)',
+                slotLabel: 'Crop Foto Profil HD 95% (1:1)',
                 projectTitle: displayName,
                 withGps: false,
                 initialAspect: 1,
+                allowAspectToggle: false,
+                longSide: 1440,
+                jpegQuality: 0.95,
                 onConfirm: async ({ out }) => {
                   if (global.SitePhoto.encodeAvatarWithHd) {
-                    const enc = await global.SitePhoto.encodeAvatarWithHd(out.hdDataUrl);
+                    // Single-pass 95% HD tanpa kompresi JPEG ganda (PRD G17)
+                    const enc = await global.SitePhoto.encodeAvatarWithHd(out.hdDataUrl, null, { preserveDataUrl: out.hdDataUrl });
                     avatarBase64 = enc.thumbBase64;
                     avatarHdDataUrl = enc.hdDataUrl;
                   } else {

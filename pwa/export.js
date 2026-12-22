@@ -564,11 +564,39 @@
   }
 
   /**
-   * PRD G10: Berbagi file ekspor (.xlsx & .pdf) lintas platform (Android Chrome & iPhone Safari).
-   * Beberapa browser Android/iOS menolak canShare untuk MIME panjang OOXML, sehingga otomatis fallback
-   * ke application/octet-stream (tetap berekstensi .xlsx) agar WhatsApp, Telegram, Gmail, Drive, Files menerima mulus.
+   * PRD G10 + G18: Deteksi apakah browser/OS mendukung Web Share API lampiran file langsung untuk berkas ini.
+   * iPhone Safari mendukung .xlsx & .pdf; Android Chrome mengizinkan .pdf & gambar namun memblokir .xlsx di canShare({ files }).
    */
-  async function shareExportFileCrossPlatform({ blob, filename, mimeType, title }) {
+  function detectNativeFileShareSupport(filename, mimeType) {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || typeof File === 'undefined') {
+      return { supported: false, mime: '' };
+    }
+    const candidates = [mimeType];
+    if (mimeType && mimeType !== 'application/octet-stream') {
+      candidates.push('application/octet-stream');
+    }
+    if (typeof navigator.canShare !== 'function') {
+      return { supported: true, mime: mimeType || 'application/octet-stream' };
+    }
+    for (const mt of candidates) {
+      try {
+        const probe = new File([new Uint8Array([0x50, 0x4b])], filename || 'file.bin', { type: mt || 'application/octet-stream' });
+        if (navigator.canShare({ files: [probe] })) {
+          return { supported: true, mime: mt || 'application/octet-stream' };
+        }
+      } catch (_) {}
+    }
+    return { supported: false, mime: '' };
+  }
+
+  /**
+   * PRD G10 + G18: Berbagi file ekspor (.xlsx & .pdf) lintas platform (Android Chrome & iPhone Safari).
+   * 1. Jika OS/browser mendukung lampiran file langsung (iPhone Safari / PDF di Android), lampirkan file asli via navigator.share({ files }).
+   * 2. Jika browser memblokir lampiran .xlsx (Android Chrome Web Share allowlist) & tautan Drive resmi tersedia,
+   *    buka Android Share Sheet asli (WhatsApp, Telegram, Gmail, Drive, dll.) dengan navigator.share({ title, text, url })!
+   * 3. Jika gesture kedaluwarsa saat menunggu upload (NotAllowedError), kembalikan { needsFreshTap: true } agar UI menampilkan tombol 1-ketuk segar.
+   */
+  async function shareExportFileCrossPlatform({ blob, filename, mimeType, title, driveLink = null, allowDownloadFallback = true }) {
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       const candidates = [mimeType];
       if (mimeType && mimeType !== 'application/octet-stream') {
@@ -587,31 +615,115 @@
             title: title || filename,
             text: `Laporan ${title || filename}`,
           });
-          return { shared: true, mimeUsed: mt };
+          return { shared: true, mode: 'file', mimeUsed: mt };
         } catch (err) {
           if (err && err.name === 'AbortError') return { shared: false, cancelled: true };
         }
       }
+
+      // Jalur Android Chrome untuk .xlsx: buka Share Sheet asli (WhatsApp, Telegram, Gmail, dll.) dengan tautan resmi Google Drive!
+      const shareUrl = driveLink && (driveLink.downloadUrl || driveLink.fileUrl);
+      if (shareUrl) {
+        const shareText = `Laporan Excel (${filename})\nUnduh langsung berkas .xlsx:`;
+        try {
+          await navigator.share({
+            title: title || filename,
+            text: shareText,
+            url: shareUrl,
+          });
+          return { shared: true, mode: 'drive_link', url: shareUrl };
+        } catch (err) {
+          if (err && err.name === 'AbortError') return { shared: false, cancelled: true };
+          if (err && err.name === 'NotAllowedError') {
+            return { shared: false, needsFreshTap: true, url: shareUrl };
+          }
+        }
+      }
     }
-    downloadBlob(blob, filename);
-    return { shared: false, fallbackDownloaded: true };
+    if (allowDownloadFallback) {
+      downloadBlob(blob, filename);
+      return { shared: false, fallbackDownloaded: true };
+    }
+    return { shared: false, fallbackDownloaded: false };
   }
 
   /**
-   * Tampilkan sheet "Berkas Siap Disimpan" (andal di Android & iPhone Standalone PWA untuk tombol Share Sheet
-   * dengan gestur klik segar, tombol Unduh Langsung, serta tombol Buka Pratinjau untuk PDF maupun Excel .xlsx).
+   * Tampilkan sheet "Berkas Siap Disimpan" (PRD G4 + G10 + G18):
+   * - iPhone Safari: Share Sheet langsung dengan file .xlsx / .pdf terlampir.
+   * - Android Chrome (.xlsx): Pra-unggah otomatis ke Google Drive di latar belakang agar tombol
+   *   "Bagikan ke WhatsApp / Aplikasi Lain" & "Kirim Langsung ke WhatsApp" langsung membuka Share Sheet / WhatsApp!
    */
-  function showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary }) {
+  function showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary, client = null }) {
     const url = URL.createObjectURL(blob);
     const sizeText = formatFileSizeHuman(blob.size);
     const isPdf = filename.toLowerCase().endsWith('.pdf');
     const isXlsx = filename.toLowerCase().endsWith('.xlsx');
+    const apiClient = client || (global.SiteApp && global.SiteApp.client) || null;
     const hasWebShare = Boolean(typeof navigator !== 'undefined' && typeof navigator.share === 'function');
+    const nativeCheck = detectNativeFileShareSupport(filename, mimeType);
+    const needsDriveLinkShare = Boolean(isXlsx && !nativeCheck.supported);
+    const canUploadToDrive = Boolean(apiClient && typeof apiClient.uploadDocumentToDrive === 'function' && (typeof navigator === 'undefined' || navigator.onLine !== false));
 
     if (!modalRoot) {
       downloadBlob(blob, filename);
       return;
     }
+
+    let driveLink = null;
+    let driveLinkPromise = null;
+    let driveErrMsg = '';
+    let destroyed = false;
+
+    const setShareStatus = (html, cls = 'muted') => {
+      if (destroyed) return;
+      const el = modalRoot.querySelector('#dr-share-status');
+      if (!el) return;
+      el.className = cls;
+      el.innerHTML = html;
+      el.classList.remove('hidden');
+    };
+
+    const ensureDriveShareLink = () => {
+      if (driveLink) return Promise.resolve(driveLink);
+      if (driveLinkPromise) return driveLinkPromise;
+      if (!canUploadToDrive || !global.SiteZip || typeof global.SiteZip.uint8ArrayToBase64 !== 'function') {
+        driveErrMsg = 'Perangkat sedang offline atau layanan Cloud tidak aktif.';
+        return Promise.resolve(null);
+      }
+      setShareStatus('⏳ Menyiapkan tautan bagikan WhatsApp &amp; aplikasi lain (Google Drive)...', 'alert-box alert-warn');
+      driveLinkPromise = (async () => {
+        try {
+          const u = apiClient.currentUser || {};
+          const userSeg = safeFilename(u.username || u.displayName || 'User');
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const b64 = global.SiteZip.uint8ArrayToBase64(bytes);
+          const up = await apiClient.uploadDocumentToDrive({
+            fileName: filename,
+            base64: b64,
+            mimeType: mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            dayFolder: `Exports_Share/${userSeg}`,
+            clientUuid: `exp_${safeFilename(filename)}_${bytes.length}_${Math.floor(Date.now() / 60000)}`,
+          });
+          if (up && (up.downloadUrl || up.fileUrl)) {
+            driveLink = {
+              fileId: up.fileId || '',
+              fileUrl: up.fileUrl || `https://drive.google.com/file/d/${up.fileId}/view`,
+              downloadUrl: up.downloadUrl || (up.fileId ? `https://drive.google.com/uc?export=download&id=${up.fileId}` : up.fileUrl),
+            };
+            setShareStatus('✅ Siap dibagikan ke WhatsApp, Telegram, Gmail &amp; semua aplikasi!', 'alert-box alert-ok');
+            return driveLink;
+          }
+          driveErrMsg = 'Gagal memperoleh tautan Google Drive.';
+        } catch (err) {
+          driveErrMsg = String(err && err.message ? err.message : err);
+        }
+        if (needsDriveLinkShare) {
+          setShareStatus('ℹ️ Tautan Drive belum tersedia (offline/server sibuk). Ketuk <strong>Unduh Langsung</strong> lalu lampirkan file .xlsx lewat 📎 Dokumen di WhatsApp.', 'alert-box alert-warn');
+        }
+        return null;
+      })();
+      return driveLinkPromise;
+    };
 
     modalRoot.innerHTML = `
       <div class="modal-backdrop">
@@ -624,19 +736,31 @@
             <div style="font-weight:700;font-size:14px;word-break:break-all">${esc(filename)}</div>
             <div class="muted" style="margin-top:4px">${esc(summary || title)} • <strong>${sizeText}</strong></div>
           </div>
+          <div id="dr-share-status" class="hidden" style="font-size:12px"></div>
           <div class="stack">
             <button id="dr-share" type="button" class="btn btn-primary btn-block">📤 Bagikan ke WhatsApp / Aplikasi Lain (${isXlsx ? '.xlsx' : 'File'})</button>
+            ${isXlsx ? `<button id="dr-wa" type="button" class="btn btn-success btn-block">💬 Kirim Langsung ke WhatsApp</button>` : ''}
             <a id="dr-dl" href="${url}" download="${esc(filename)}" class="btn btn-outline btn-block" style="text-decoration:none">⬇️ Unduh Langsung (${isPdf ? 'PDF' : 'Excel'})</a>
             ${isPdf ? `<a href="${url}" target="_blank" rel="noopener" class="btn btn-soft btn-block" style="text-decoration:none">👁️ Buka Pratinjau PDF</a>` : ''}
             ${isXlsx ? `<button id="dr-xlsx-prev" type="button" class="btn btn-soft btn-block">👁️ Buka Pratinjau Excel (.xlsx)</button>` : ''}
           </div>
-          <div class="muted" style="font-size:12px">${hasWebShare
-            ? 'Ketuk <strong>Bagikan ke WhatsApp / Aplikasi Lain</strong> untuk mengirim langsung lewat WhatsApp, Telegram, Email, Google Drive, atau Simpan ke File (Android &amp; iPhone).'
-            : 'Perangkat desktop: ketuk <strong>Bagikan</strong> atau <strong>Unduh Langsung</strong> untuk menyimpan berkas lalu kirim lewat aplikasi pilihan Anda.'}</div>
+          <div class="muted" style="font-size:12px">${nativeCheck.supported
+            ? 'Ketuk <strong>Bagikan ke WhatsApp / Aplikasi Lain</strong> untuk melampirkan berkas langsung ke WhatsApp, Telegram, Email, Drive, atau Simpan ke File.'
+            : (isXlsx
+              ? 'Di Chrome Android, sistem otomatis menyiapkan tautan unduh resmi Drive agar <strong>Bagikan</strong> &amp; <strong>Kirim Langsung ke WhatsApp</strong> langsung membuka WhatsApp/aplikasi lain (tanpa hanya terunduh lokal).'
+              : (hasWebShare
+                ? 'Ketuk <strong>Bagikan ke WhatsApp / Aplikasi Lain</strong> untuk mengirim lewat WhatsApp, Telegram, Email, atau Google Drive.'
+                : 'Perangkat desktop: ketuk <strong>Unduh Langsung</strong> atau <strong>Kirim Langsung ke WhatsApp</strong>.'))}</div>
         </div>
       </div>`;
 
+    // PRD G18: Pra-unggah otomatis .xlsx di latar belakang pada Chrome Android agar Share Sheet terbuka dengan 1 ketuk segar!
+    if (needsDriveLinkShare && canUploadToDrive) {
+      ensureDriveShareLink();
+    }
+
     const cleanup = () => {
+      destroyed = true;
       modalRoot.innerHTML = '';
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     };
@@ -650,14 +774,83 @@
           filename,
           title,
           summary,
-          onBack: () => showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary }),
+          onBack: () => showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary, client: apiClient }),
         });
       };
     }
+
     const shareBtn = modalRoot.querySelector('#dr-share');
     if (shareBtn) {
       shareBtn.onclick = async () => {
-        await shareExportFileCrossPlatform({ blob, filename, mimeType, title });
+        // Jalur 1: Jika OS mendukung lampiran file langsung (iPhone Safari / PDF Android), langsung bagikan file!
+        if (nativeCheck.supported) {
+          return shareExportFileCrossPlatform({ blob, filename, mimeType, title });
+        }
+        // Jalur 2 (Android Chrome untuk .xlsx): Pastikan tautan resmi Drive siap, lalu buka Android Share Sheet!
+        if (isXlsx) {
+          let link = driveLink;
+          if (!link && canUploadToDrive) {
+            shareBtn.disabled = true;
+            shareBtn.textContent = '⏳ Menyiapkan tautan bagikan...';
+            link = await ensureDriveShareLink();
+            shareBtn.disabled = false;
+            shareBtn.textContent = '📤 Bagikan ke WhatsApp / Aplikasi Lain (.xlsx)';
+          }
+          if (link) {
+            const res = await shareExportFileCrossPlatform({
+              blob,
+              filename,
+              mimeType,
+              title,
+              driveLink: link,
+              allowDownloadFallback: false,
+            });
+            if (res && res.needsFreshTap) {
+              shareBtn.textContent = '✅ Tautan Siap — Ketuk Lagi untuk Buka Menu Bagikan';
+              setShareStatus('✅ Tautan file .xlsx sudah siap! Ketuk tombol <strong>Bagikan</strong> di bawah sekali lagi untuk membuka WhatsApp / aplikasi lain.', 'alert-box alert-ok');
+              return res;
+            }
+            if (res && (res.shared || res.cancelled)) return res;
+            // Fallback desktop tanpa navigator.share -> salin link & tampilkan info
+            try {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(link.downloadUrl || link.fileUrl);
+                setShareStatus(`✅ Tautan unduh .xlsx disalin ke clipboard! Tempel di WhatsApp/Telegram atau klik <strong>Kirim Langsung ke WhatsApp</strong>.`, 'alert-box alert-ok');
+                return { shared: true, mode: 'clipboard', url: link.downloadUrl || link.fileUrl };
+              }
+            } catch (_) {}
+            return res;
+          }
+          // Offline / gagal upload di Android Chrome: unduh bersih + panduan jujur
+          downloadBlob(blob, filename);
+          setShareStatus('📥 Mode offline: file <strong>.xlsx</strong> disimpan ke folder <strong>Download</strong>. Buka WhatsApp → ketuk 📎 <strong>Dokumen</strong> untuk melampirkan, atau aktifkan internet agar bisa bagikan langsung 1-ketuk.', 'alert-box alert-warn');
+          return { shared: false, fallbackDownloaded: true, offline: true };
+        }
+        return shareExportFileCrossPlatform({ blob, filename, mimeType, title });
+      };
+    }
+
+    const waBtn = modalRoot.querySelector('#dr-wa');
+    if (waBtn) {
+      waBtn.onclick = async () => {
+        let link = driveLink;
+        if (!link && canUploadToDrive) {
+          waBtn.disabled = true;
+          waBtn.textContent = '⏳ Menyiapkan tautan WhatsApp...';
+          link = await ensureDriveShareLink();
+          waBtn.disabled = false;
+          waBtn.textContent = '💬 Kirim Langsung ke WhatsApp';
+        }
+        if (link) {
+          const dlLink = link.downloadUrl || link.fileUrl;
+          const msg = `📊 *Laporan Excel (.xlsx)*\n📄 ${filename}\n${summary ? `📝 ${summary}\n` : ''}🔗 Unduh file langsung:\n${dlLink}`;
+          const waUrl = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+          try { window.open(waUrl, '_blank', 'noopener'); } catch (_) { window.location.href = waUrl; }
+          return { shared: true, mode: 'whatsapp', url: waUrl };
+        }
+        downloadBlob(blob, filename);
+        setShareStatus('📥 Mode offline: file <strong>.xlsx</strong> sudah diunduh ke folder <strong>Download</strong>. Buka WhatsApp lalu lampirkan lewat 📎 <strong>Dokumen</strong>.', 'alert-box alert-warn');
+        return { shared: false, fallbackDownloaded: true };
       };
     }
   }
@@ -1074,14 +1267,21 @@
       return resolvePhoto;
     }
 
-    const sf = Math.max(0.65, Math.min(1.25, Number(scaleFactor) || 1.0));
-    let targetLong = sf >= 0.98 ? 2048 : (sf >= 0.80 ? 1440 : 1080);
+    const sf = Math.max(0.50, Math.min(1.25, Number(scaleFactor) || 1.0));
+    const hasBudget = Boolean(maxBytes && Number(maxBytes) > 0);
+    const isLossless100 = Boolean(!hasBudget && (sf >= 0.99 || Number(quality) >= 0.99));
+
+    // PRD G19: Pada mode 100% Asli (ujung bar kanan, tanpa batas ukuran), langsung zero-copy passthrough (0ms, tanpa kompres!)
+    if (isLossless100) {
+      return resolvePhoto;
+    }
+
+    let targetLong = sf >= 0.98 ? 2048 : (sf >= 0.78 ? 1440 : 1080);
     let targetQ = Math.max(0.76, Math.min(0.95, Number(quality) || 0.92));
 
-    // Jika HD Cetak tanpa batas ukuran (atau ukuran mentah sudah di bawah batas), langsung pakai HD asli (0ms overhead!)
+    // Jika HD Cetak & ukuran mentah sudah di bawah batas, langsung pakai HD asli (0ms overhead!)
     const entries = Array.from(uniqueRaw.entries());
     const estRawBytes = entries.reduce((sum, [, u]) => sum + Math.round(((u.split(',')[1] || '').length * 3) / 4), 0);
-    const hasBudget = Boolean(maxBytes && Number(maxBytes) > 0);
     if (sf >= 0.98 && (!hasBudget || estRawBytes + 180 * 1024 <= maxBytes)) {
       return resolvePhoto;
     }
@@ -1117,6 +1317,10 @@
         for (const [k, re] of results) {
           out.set(k, re);
           bytes += Math.round(((re.split(',')[1] || '').length * 3) / 4);
+        }
+        // PRD G19: Yield ke event loop tiap batch agar UI HP tetap mulus tanpa nge-lag saat kompresi
+        if (i + BATCH < entries.length) {
+          await new Promise((r) => setTimeout(r, 0));
         }
       }
       return { out, bytes };
@@ -2331,17 +2535,17 @@
     );
   }
 
-  function showXlsxReadyModal(modalRoot, blob, filename, title, summary) {
+  function showXlsxReadyModal(modalRoot, blob, filename, title, summary, client = null) {
     const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     if (modalRoot) {
-      showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary });
+      showDownloadReadyModal(modalRoot, { blob, filename, mimeType, title, summary, client });
     } else {
       downloadBlob(blob, filename);
     }
     return blob;
   }
 
-  async function exportRevitalisasiData(rev, getSlots, resolvePhoto, ttdK, ttdP, { dayIndex = null, format = 'pdf', modalRoot = null, quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportRevitalisasiData(rev, getSlots, resolvePhoto, ttdK, ttdP, { dayIndex = null, format = 'pdf', modalRoot = null, quality = 0.95, maxBytes = null, scaleFactor = 1.0, silent = false, client = null } = {}) {
     const indices = dayIndex != null ? [dayIndex] : [0, 1, 2, 3, 4, 5, 6];
     const label = revitExportFilename(rev, dayIndex);
     if (format === 'xls' || format === 'xlsx') {
@@ -2351,7 +2555,7 @@
         const optResolve = await prepareXlsxPhotoResolver(resolvePhoto, slotKeys, { quality, scaleFactor, maxBytes });
         const blob = buildRevitXlsxBlob(rev, indices, getSlots, optResolve);
         if (silent) return { blob, filename: `${label}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
-        return showXlsxReadyModal(modalRoot, blob, `${label}.xlsx`, label, `Excel Resmi (.xlsx) Revitalisasi (${dayIndex != null ? '1 Hari' : '7 Hari'}) + Foto Tertanam`);
+        return showXlsxReadyModal(modalRoot, blob, `${label}.xlsx`, label, `Excel Resmi (.xlsx) Revitalisasi (${dayIndex != null ? '1 Hari' : '7 Hari'}) + Foto Tertanam`, client);
       }
       const rawHtml = buildRevitExcelHtml(label, rev, indices, getSlots, resolvePhoto);
       return downloadExcelHtml(`${label}.xls`, label, '', modalRoot, { rawHtml });
@@ -2369,11 +2573,12 @@
       mimeType: 'application/pdf',
       title: label,
       summary: `PDF Laporan Revitalisasi (${dayIndex != null ? '1 Hari' : '7 Hari'}) lengkap foto & TTD`,
+      client,
     });
     return pdfBlob;
   }
 
-  async function exportRevitalisasi(client, activeSlotsFn, { dayIndex = null, format = 'pdf', modalRoot = null, revOverride = null, scope = 'revit', quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportRevitalisasi(client, activeSlotsFn, { dayIndex = null, format = 'pdf', modalRoot = null, revOverride = null, scope = 'revit', quality = 0.95, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
     await ensureScopePhotosHd(client, scope, modalRoot);
     const rev = revOverride || client.workspace.revitalisasi;
     const { ttdK, ttdP } = resolveRevitSignatures(rev, (sid) => photoSrcOf(client, scope, sid, { preferPng: true }));
@@ -2386,12 +2591,12 @@
       (slotId) => photoSrcOf(client, scope, slotId),
       ttdK,
       ttdP,
-      { dayIndex, format, modalRoot, quality, maxBytes, scaleFactor, silent },
+      { dayIndex, format, modalRoot, quality, maxBytes, scaleFactor, silent, client },
     );
   }
 
   /* ====== Modul 2: Rehabilitasi (Delegasi ke SiteRehabExport — 7 cakupan dokumen penuh!) ====== */
-  async function exportRehabData(reh, resolvePhoto, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportRehabData(reh, resolvePhoto, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, quality = 0.95, maxBytes = null, scaleFactor = 1.0, silent = false, client = null } = {}) {
     const R = global.SiteRehabExport;
     const fname = R.rehabFilename(reh, { mode, dayIndex, stagePct });
     if (format === 'xls' || format === 'xlsx') {
@@ -2412,7 +2617,7 @@
       const optResolve = await prepareXlsxPhotoResolver(resolvePhoto, slotKeys, { quality, scaleFactor, maxBytes });
       const blob = R.buildRehabXlsxBlob(reh, { mode, dayIndex, stagePct, resolvePhoto: optResolve });
       if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
-      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Rehabilitasi — ${mode}`);
+      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Rehabilitasi — ${mode}`, client);
     }
     if (format === 'print') {
       const canvases = await R.buildRehabPdfCanvases(reh, { mode, dayIndex, stagePct, resolvePhoto, scaleFactor });
@@ -2441,14 +2646,14 @@
     return pdfBlob;
   }
 
-  async function exportRehab(client, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, rehOverride = null, scope = 'rehab', quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportRehab(client, { mode = 'weekly', dayIndex = null, stagePct = 0, format = 'pdf', modalRoot = null, rehOverride = null, scope = 'rehab', quality = 0.95, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
     await ensureScopePhotosHd(client, scope, modalRoot);
     const reh = rehOverride || client.workspace.rehabilitasi;
     const resolvePhoto = (slotId, fallbackId = '') => photoSrcOf(client, scope, slotId) || (fallbackId ? photoSrcOf(client, scope, fallbackId) : '');
     if (mode === 'batch_3_docs') {
       const files = [];
       for (const pct of [0, 50, 100]) {
-        const res = await exportRehabData(reh, resolvePhoto, { mode: 'stage', dayIndex, stagePct: pct, format, modalRoot: null, quality, maxBytes, scaleFactor, silent: true });
+        const res = await exportRehabData(reh, resolvePhoto, { mode: 'stage', dayIndex, stagePct: pct, format, modalRoot: null, quality, maxBytes, scaleFactor, silent: true, client });
         if (res && res.blob) {
           downloadBlob(res.blob, res.filename);
           files.push(res);
@@ -2461,11 +2666,12 @@
           mimeType: files[files.length - 1].mimeType,
           title: 'Batch 3 Dokumen (0%, 50%, 100%)',
           summary: `3 dokumen (${files.map((f) => f.filename).join(', ')}) selesai disusun`,
+          client,
         });
       }
       return files;
     }
-    return exportRehabData(reh, resolvePhoto, { mode, dayIndex, stagePct, format, modalRoot, quality, maxBytes, scaleFactor, silent });
+    return exportRehabData(reh, resolvePhoto, { mode, dayIndex, stagePct, format, modalRoot, quality, maxBytes, scaleFactor, silent, client });
   }
 
   /* ====== Helper Gambar Cover bottomCenter (menjaga stampel GPS di bawah tetap utuh — persis Android!) ====== */
@@ -2565,7 +2771,7 @@
   }
 
   /* ====== Modul 3: Dokumentasi Harian (100% Selaras lib/daily_doc_pdf_filler.dart & daily_doc_xlsx_filler.dart) ====== */
-  async function exportDailyDocData(dd, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportDailyDocData(dd, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.95, maxBytes = null, scaleFactor = 1.0, silent = false, client = null } = {}) {
     const safePek = safeFilename(String(dd.pekerjaan || 'PEKERJAAN').toUpperCase()).slice(0, 48);
     const fname = `DOK_HARIAN_${safePek}_${fmtDateShortNums(dd.tanggal || new Date())}`;
 
@@ -2666,7 +2872,7 @@
 
       const blob = wb.buildBlob();
       if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
-      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi Harian (${flatPages.length} hal)`);
+      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi Harian (${flatPages.length} hal)`, client);
     }
 
     const vectorDoc = (format === 'pdf' && global.SitePdfVector) ? new global.SitePdfVector.PdfVectorDocument() : null;
@@ -2748,17 +2954,17 @@
     return pdfBlob;
   }
 
-  async function exportDailyDoc(client, { format = 'pdf', modalRoot = null, quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportDailyDoc(client, { format = 'pdf', modalRoot = null, quality = 0.95, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
     await ensureScopePhotosHd(client, 'daily_doc', modalRoot);
     return exportDailyDocData(
       client.workspace.dailyDoc,
       (slotId) => photoSrcOf(client, 'daily_doc', slotId),
-      { format, modalRoot, quality, maxBytes, scaleFactor, silent },
+      { format, modalRoot, quality, maxBytes, scaleFactor, silent, client },
     );
   }
 
   /* ====== Modul 4: Dokumentasi 0% 50% 100% (100% Selaras lib/progress_050100_pdf_filler.dart & progress_050100_xlsx_filler.dart) ====== */
-  async function exportP050100Data(p0, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportP050100Data(p0, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.95, maxBytes = null, scaleFactor = 1.0, silent = false, client = null } = {}) {
     const hdr = (Array.isArray(p0.colHeaders) && p0.colHeaders.length === 3) ? p0.colHeaders : ['DOKUMENTASI 0%', 'DOKUMENTASI 50%', 'DOKUMENTASI 100%'];
     const safePek = safeFilename(String(p0.pekerjaan || 'PEKERJAAN').toUpperCase()).slice(0, 48);
     const fname = `DOK_0_50_100_${safePek}_${fmtDateShortNums(p0.tanggal || new Date())}`;
@@ -2863,7 +3069,7 @@
 
       const blob = wb.buildBlob();
       if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
-      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi 0% 50% 100% (${pageChunks.length} hal)`);
+      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Dokumentasi 0% 50% 100% (${pageChunks.length} hal)`, client);
     }
 
     const vectorDoc = (format === 'pdf' && global.SitePdfVector) ? new global.SitePdfVector.PdfVectorDocument() : null;
@@ -2949,17 +3155,17 @@
     return pdfBlob;
   }
 
-  async function exportP050100(client, { format = 'pdf', modalRoot = null, quality = 0.94, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportP050100(client, { format = 'pdf', modalRoot = null, quality = 0.95, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
     await ensureScopePhotosHd(client, 'p050100', modalRoot);
     return exportP050100Data(
       client.workspace.progress050100,
       (slotId) => photoSrcOf(client, 'p050100', slotId),
-      { format, modalRoot, quality, maxBytes, scaleFactor, silent },
+      { format, modalRoot, quality, maxBytes, scaleFactor, silent, client },
     );
   }
 
   /* ====== Modul 5: Program Custom (Campuran Landscape Hal 1 + Portrait Foto + XLSX Asli) ====== */
-  async function exportCustomFreeData(cp, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.88, maxBytes = null, scaleFactor = 1.0, silent = false } = {}) {
+  async function exportCustomFreeData(cp, resolvePhoto, { format = 'pdf', modalRoot = null, quality = 0.95, maxBytes = null, scaleFactor = 1.0, silent = false, client = null } = {}) {
     const data = cp.customData || {};
     const cols = Array.isArray(data.columns) && data.columns.length ? data.columns : ['Uraian'];
     const rows = Array.isArray(data.rows) ? data.rows : [];
@@ -3020,7 +3226,7 @@
       }
       const blob = wb.buildBlob();
       if (silent) return { blob, filename: `${fname}.xlsx`, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
-      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Program Custom ${cp.name}`);
+      return showXlsxReadyModal(modalRoot, blob, `${fname}.xlsx`, fname, `Excel Resmi (.xlsx) Program Custom ${cp.name}`, client);
     }
 
     const vectorDoc = (format === 'pdf' && global.SitePdfVector) ? new global.SitePdfVector.PdfVectorDocument() : null;
@@ -3167,7 +3373,7 @@
     if (cp.templateType === 'rehabilitasi' && cp.rehabilitasiData) {
       return exportRehab(client, { ...opts, rehOverride: cp.rehabilitasiData, scope });
     }
-    return exportCustomFreeData(cp, (slotId) => photoSrcOf(client, scope, slotId), opts);
+    return exportCustomFreeData(cp, (slotId) => photoSrcOf(client, scope, slotId), { ...opts, client });
   }
 
   /* ====== Headless Builder untuk Auto-Upload XLSX + PDF saat Kirim ke Admin (reportFileUrls) ====== */
@@ -3278,7 +3484,7 @@
       [['Pelaksana', `${sub.displayName || sub.username} (@${sub.username})`], ['Program', sub.programName || sub.programType], ['Minggu', String(sub.weekNumber || 1)], ['Perangkat', sub.deviceName || '-'], ['Ringkasan', sub.summary || '-']].forEach(([k, v], idx) => {
         sh.setCell(3 + idx, 0, k, 3); sh.setCell(3 + idx, 1, v, 4);
       });
-      return showXlsxReadyModal(modalRoot, wb.buildBlob(), `${title}.xlsx`, title, `Excel Kiriman Admin (${keys.length} foto)`);
+      return showXlsxReadyModal(modalRoot, wb.buildBlob(), `${title}.xlsx`, title, `Excel Kiriman Admin (${keys.length} foto)`, client);
     }
     const composer = new A4PageComposer(`Admin — ${sub.title || sub.programName}`);
     composer.addBanner(sub.title || sub.programName || 'Laporan Masuk', `${sub.displayName || sub.username} (@${sub.username}) • Minggu ${sub.weekNumber || 1}`, [
@@ -3358,16 +3564,15 @@
           ? [{ id: 'day', label: `${dayLabel} Saja`, photoCount }, { id: 'all', label: '1 Minggu Penuh (H1–H7)', photoCount }]
           : [{ id: 'all', label: 'Semua Halaman', photoCount }]);
     let scopeMode = initialScope || scopes[0].id;
-    // PRD G3: Default langsung HD Cetak (100% = 2000px ~242 DPI, JPEG 94%, Bebas) agar hasil langsung tajam & jelas!
+    // PRD G3 + G19: Default langsung ujung kanan bar = Asli 100% (Tanpa Kompres, Bebas — zero-copy anti-lag!)
     let preset = 'hd'; // 'kecil' | 'sedang' | 'hd'
     let scalePct = 100;
     let maxMb = 0; // 5 | 10 | 0 (bebas)
 
     const calcQuality = () => {
-      if (scalePct <= 72) return 0.84;
-      if (scalePct <= 90) return 0.90;
-      if (scalePct <= 105) return 0.94;
-      return 0.96;
+      if (scalePct >= 100) return 1.0; // 100% Asli tanpa kompresi ulang (ujung kanan bar!)
+      if (scalePct >= 78) return 0.90;
+      return 0.82;
     };
     const activePhotoCount = () => {
       const s = scopes.find((x) => x.id === scopeMode);
@@ -3377,14 +3582,15 @@
     function renderReadout() {
       const q = Math.round(calcQuality() * 100);
       const pc = activePhotoCount();
-      const px = Math.round(EXPORT_BASE_SHORT_PX * (scalePct / 100));
-      const dpi = Math.round((px / 595.28) * 72);
-      const estPdfMb = Math.max(0.3, ((pc * 0.22 + 0.45) * (scalePct / 100) * (q / 92))).toFixed(1);
-      const estXlsMb = Math.max(0.1, ((pc * 0.16 + 0.12) * (scalePct / 100))).toFixed(1);
+      const isOrig100 = scalePct >= 100 && maxMb === 0;
+      const estPdfMb = Math.max(0.3, ((pc * 0.28 + 0.40) * (scalePct / 100))).toFixed(1);
+      const estXlsMb = Math.max(0.1, ((pc * 0.25 + 0.12) * (scalePct / 100))).toFixed(1);
       const ro = modalRoot.querySelector('#exp-readout');
       if (ro) {
-        const photoPx = scalePct >= 115 ? 2560 : (scalePct >= 98 ? 2048 : (scalePct >= 80 ? 1600 : 1280));
-        ro.innerHTML = `<strong>PDF Vektor Asli</strong> (teks, tabel &amp; grafik tajam di zoom berapa pun) • Foto HD <strong>${photoPx}px</strong> (JPEG ${q}%) • <strong>${pc} foto</strong><br/>Est. Excel ~${estXlsMb} MB | PDF ~${estPdfMb} MB${maxMb ? ` (batas maks ${maxMb} MB)` : ' (tanpa batas — kualitas penuh)'}`;
+        const photoDesc = isOrig100
+          ? 'Foto <strong>100% Asli (Tanpa Kompres)</strong> — ukuran &amp; piksel asli utuh'
+          : `Foto HD <strong>${scalePct >= 98 ? '2048px' : (scalePct >= 78 ? '1600px' : '1280px')}</strong> (Kualitas ${q}%)`;
+        ro.innerHTML = `<strong>PDF Vektor Asli</strong> (teks, tabel &amp; grafik tajam di zoom berapa pun) • ${photoDesc} • <strong>${pc} foto</strong><br/>Skala: <strong>${scalePct}%</strong> | Est. Excel ~${estXlsMb} MB | PDF ~${estPdfMb} MB${maxMb ? ` (batas maks ${maxMb} MB)` : ' (tanpa batas — tanpa kompresi ulang)'}`;
       }
       const sl = modalRoot.querySelector('#exp-scale');
       if (sl) sl.value = String(scalePct);
@@ -3413,11 +3619,11 @@
             </div>` : ''}
 
           <div class="field">
-            <label>Preset Kualitas (PDF &amp; Excel — Anti-Buram)</label>
+            <label>Preset Kualitas (PDF &amp; Excel — Ujung Kanan = 100% Asli)</label>
             <div class="tabs">
-              <button type="button" class="tab-btn" data-preset="kecil">Kecil (Hemat)</button>
-              <button type="button" class="tab-btn" data-preset="sedang">Sedang (Standar)</button>
-              <button type="button" class="tab-btn active" data-preset="hd">HD Cetak</button>
+              <button type="button" class="tab-btn" data-preset="kecil">Kecil (60%)</button>
+              <button type="button" class="tab-btn" data-preset="sedang">Sedang (80%)</button>
+              <button type="button" class="tab-btn active" data-preset="hd">Asli 100%</button>
             </div>
           </div>
 
@@ -3431,7 +3637,12 @@
           </div>
 
           <div class="card" style="background:#F8FAFC;padding:10px">
-            <input id="exp-scale" type="range" min="65" max="125" step="5" value="100" style="width:100%" />
+            <div class="row-between" style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:2px">
+              <span>50% Hemat</span>
+              <span>80% Standar</span>
+              <span style="color:var(--primary)">100% Asli (Tanpa Kompres)</span>
+            </div>
+            <input id="exp-scale" type="range" min="50" max="100" step="5" value="100" style="width:100%" />
             <div id="exp-readout" class="muted" style="font-size:12px;margin-top:4px"></div>
           </div>
 
@@ -3440,7 +3651,7 @@
             <button id="exp-xls" class="btn btn-success btn-block">Unduh Excel Asli (.xlsx — Multi-Sheet + Pratinjau)</button>
             <button id="exp-print" class="btn btn-outline btn-block">Cetak Langsung / AirPrint Safari</button>
           </div>
-          <div id="exp-busy" class="row hidden"><span class="spinner spinner-dark"></span><span id="exp-busy-txt">Memastikan foto HD &amp; menyusun berkas laporan...</span></div>
+          <div id="exp-busy" class="row hidden"><span class="spinner spinner-dark"></span><span id="exp-busy-txt">Menyusun berkas laporan...</span></div>
         </div>
       </div>`;
 
@@ -3456,8 +3667,8 @@
     modalRoot.querySelectorAll('[data-preset]').forEach((b) => {
       b.onclick = () => {
         preset = b.getAttribute('data-preset');
-        if (preset === 'kecil') { scalePct = 70; maxMb = 5; }
-        else if (preset === 'sedang') { scalePct = 85; maxMb = 10; }
+        if (preset === 'kecil') { scalePct = 60; maxMb = 5; }
+        else if (preset === 'sedang') { scalePct = 80; maxMb = 10; }
         else { scalePct = 100; maxMb = 0; }
         renderReadout();
       };
@@ -3467,8 +3678,8 @@
     });
     modalRoot.querySelector('#exp-scale').oninput = (e) => {
       scalePct = Number(e.target.value || 100);
-      if (scalePct <= 75) preset = 'kecil';
-      else if (scalePct <= 90) preset = 'sedang';
+      if (scalePct <= 70) preset = 'kecil';
+      else if (scalePct < 100) preset = 'sedang';
       else preset = 'hd';
       renderReadout();
     };
@@ -3476,13 +3687,15 @@
     const trigger = async (format) => {
       const busy = modalRoot.querySelector('#exp-busy');
       if (busy) busy.classList.remove('hidden');
+      // Beri 1 frame agar animasi spinner langsung terlihat mulus (anti UI freeze)
+      await new Promise((r) => setTimeout(r, 16));
       try {
         if (format === 'print') modalRoot.innerHTML = '';
         await onRun({
           format,
           scopeMode,
           quality: calcQuality(),
-          scaleFactor: Math.max(0.65, Math.min(1.25, scalePct / 100)),
+          scaleFactor: Math.max(0.50, Math.min(1.0, scalePct / 100)),
           maxBytes: maxMb > 0 ? maxMb * 1024 * 1024 : null,
         });
       } catch (e) {
@@ -3500,6 +3713,7 @@
     A4PageComposer,
     buildPdfBlobFromCanvases,
     prepareXlsxPhotoResolver,
+    detectNativeFileShareSupport,
     shareExportFileCrossPlatform,
     showDownloadReadyModal,
     openXlsxPreviewModal,

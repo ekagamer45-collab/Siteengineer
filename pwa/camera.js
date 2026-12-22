@@ -45,6 +45,8 @@
     address = '',
     mapTile = null,
     captureTime = new Date(),
+    longSide = 2048,
+    jpegQuality = 0.95,
     confirmLabel = 'Pakai Foto Ini',
     onConfirm,
     onRetake = null,
@@ -359,8 +361,8 @@
           rotationDeg,
           cropRect,
           mapTileImg: curTile,
-          longSide: 2048,
-          jpegQuality: 0.94,
+          longSide,
+          jpegQuality,
         });
         destroyed = true;
         if (redrawRaf) { cancelAnimationFrame(redrawRaf); redrawRaf = 0; }

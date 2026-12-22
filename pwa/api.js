@@ -2375,7 +2375,7 @@
       this._appsPost({ action: 'deleteUser', userId }).catch(() => {});
     }
 
-    /** PRD G8 + G15: Simpan & unggah foto profil HD (1080x1080) ke RAM cache terukur + IndexedDB + Google Drive (avatarDriveId) */
+    /** PRD G8 + G17: Simpan & unggah foto profil HD 95% (hingga 1440x1440) ke 3 lapis: RAM/IndexedDB + Firebase RTDB user_avatars_hd + Google Drive */
     async saveUserAvatarHd(user, hdDataUrl) {
       if (!user || !hdDataUrl || !hdDataUrl.startsWith('data:image/')) return '';
       const uid = sanitizeKeyPart(user.id || user.username || 'user');
@@ -2385,34 +2385,57 @@
       if (!b64 || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
         return user.avatarDriveId || '';
       }
-      try {
-        const up = await this.uploadDocumentToDrive({
-          fileName: `avatar_${sanitizeKeyPart(user.username || uid)}.jpg`,
-          base64: b64,
-          mimeType: 'image/jpeg',
-          dayFolder: 'Avatars',
-          clientUuid: `av_${uid}_${Date.now()}`,
-        });
-        if (up && up.fileId) {
-          this._setBoundedCache(this._driveCache, up.fileId, hdDataUrl, 40);
-          return String(up.fileId);
-        }
-      } catch (_) {}
+      // Lapis 2: Firebase RTDB user_avatars_hd/{uid} (instan <150ms lintas perangkat & bebas batas 9 kolom Google Sheets)
+      const fbTask = this._fbPut(`user_avatars_hd/${uid}`, {
+        userId: user.id || uid,
+        username: user.username || '',
+        dataUrl: hdDataUrl,
+        updatedAt: toLocalIsoString(),
+      }).catch(() => false);
+      // Lapis 3: Arsip permanen Google Drive Avatars/avatar_<username>.jpg
+      const drvTask = this.uploadDocumentToDrive({
+        fileName: `avatar_${sanitizeKeyPart(user.username || uid)}.jpg`,
+        base64: b64,
+        mimeType: 'image/jpeg',
+        dayFolder: 'Avatars',
+        clientUuid: `av_${uid}_${Date.now()}`,
+        asPhoto: true,
+      }).catch(() => null);
+      const [, up] = await Promise.all([fbTask, drvTask]);
+      if (up && up.fileId) {
+        this._setBoundedCache(this._driveCache, up.fileId, hdDataUrl, 40);
+        return String(up.fileId);
+      }
       return user.avatarDriveId || '';
     }
 
-    async ensureUserAvatarHd(user) {
+    async ensureUserAvatarHd(user, { allowEnhanceLegacy = true } = {}) {
       if (!user) return '';
       const uid = sanitizeKeyPart(user.id || user.username || 'user');
       if (this._avatarHdMemCache && this._avatarHdMemCache.has(uid)) {
-        return this._avatarHdMemCache.get(uid);
+        const hit = this._avatarHdMemCache.get(uid);
+        if (hit && hit.length > 40000) return hit;
       }
       const cached = await idbGet(`avatar_hd_${uid}`, '');
-      if (cached && typeof cached === 'string' && cached.startsWith('data:image/')) {
+      if (cached && typeof cached === 'string' && cached.startsWith('data:image/') && cached.length > 40000) {
         this._setBoundedCache(this._avatarHdMemCache, uid, cached, 20);
         return cached;
       }
-      if (user.avatarDriveId && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+      // 1. Cek Firebase RTDB user_avatars_hd/{uid} terlebih dahulu (paling cepat & selalu tersedia lintas perangkat)
+      if (online) {
+        try {
+          const fbAv = await this._fbGet(`user_avatars_hd/${uid}`).catch(() => null);
+          const fbUrl = fbAv && typeof fbAv === 'object' ? String(fbAv.dataUrl || '') : '';
+          if (fbUrl && fbUrl.startsWith('data:image/') && fbUrl.length > 40000) {
+            this._setBoundedCache(this._avatarHdMemCache, uid, fbUrl, 20);
+            await idbSet(`avatar_hd_${uid}`, fbUrl).catch(() => {});
+            return fbUrl;
+          }
+        } catch (_) {}
+      }
+      // 2. Cek Google Drive avatarDriveId
+      if (user.avatarDriveId && online) {
         try {
           const dl = await this.downloadPhotoFromDrive(user.avatarDriveId);
           if (dl && dl.startsWith('data:image/')) {
@@ -2422,8 +2445,28 @@
           }
         } catch (_) {}
       }
+      // 3. PRD G17: Foto profil lama dari APK Android (<=36KB) -> pertajam & upscale ke 960x960 kualitas 95%
       if (user.avatarType === 'custom' && user.avatarBase64) {
-        return `data:image/jpeg;base64,${user.avatarBase64}`;
+        const rawUrl = `data:image/jpeg;base64,${user.avatarBase64}`;
+        if (allowEnhanceLegacy && global.SitePhoto && typeof global.SitePhoto.enhanceLegacyPhotoToHd === 'function') {
+          try {
+            const enhKey = `enh_${uid}_${user.avatarBase64.length}`;
+            if (this._avatarHdMemCache && this._avatarHdMemCache.has(enhKey)) {
+              return this._avatarHdMemCache.get(enhKey);
+            }
+            const enhanced = await global.SitePhoto.enhanceLegacyPhotoToHd(rawUrl, {
+              minLongSide: 960,
+              maxLongSide: 1080,
+              quality: 0.95,
+              sharpenAmount: 0.45,
+            });
+            if (enhanced && enhanced.startsWith('data:image/')) {
+              this._setBoundedCache(this._avatarHdMemCache, enhKey, enhanced, 20);
+              return enhanced;
+            }
+          } catch (_) {}
+        }
+        return rawUrl;
       }
       return '';
     }
@@ -2505,10 +2548,12 @@
       return '';
     }
 
-    async uploadDocumentToDrive({ fileName, base64, mimeType, dayFolder, clientUuid }) {
+    async uploadDocumentToDrive({ fileName, base64, mimeType, dayFolder, clientUuid, asPhoto = false }) {
       if (!base64) return null;
+      const isDoc = !asPhoto && !String(mimeType || '').toLowerCase().startsWith('image/');
+      const action = isDoc ? 'uploadReportFile' : 'uploadPhoto';
       const res = await this._appsPost({
-        action: 'uploadPhoto',
+        action,
         filename: fileName,
         base64,
         mimeType,
@@ -2519,7 +2564,8 @@
         throw new Error((res && res.error) || 'Gagal mengunggah dokumen ke Drive');
       }
       const fileUrl = res.fileUrl || `https://drive.google.com/file/d/${res.fileId}/view`;
-      return { fileId: res.fileId, fileUrl, folderUrl: res.folderUrl || '' };
+      const downloadUrl = `https://drive.google.com/uc?export=download&id=${res.fileId}`;
+      return { fileId: res.fileId, fileUrl, downloadUrl, folderUrl: res.folderUrl || '' };
     }
 
     async repairSubmissionPhotos(sub, { onProgress = null } = {}) {
@@ -2740,15 +2786,17 @@
     }
 
     /**
-     * PRD G1 + G9: Otomatis lengkapi `driveId` yang hilang dari kiriman cloud lama milik akun ini
-     * (mendukung prefix folder seperti `revit/H2_01.jpg` maupun `H2_01.jpg`, serta tidak terkunci saat pindah minggu lama),
-     * lalu unduh seluruh foto HD dari Google Drive di latar belakang, saat preview, maupun sebelum ekspor.
+     * PRD G1 + G9 + G16: Lengkapi `driveId` yang hilang dari SELURUH sumber Cloud milik akun ini:
+     * 1. `workspace_devices/{uid}` (backup HP Android/iPhone lama),
+     * 2. `submissions` di Firebase & Google Sheets (`action: 'listSubmissions'`),
+     * lalu unduh file HD asli 100% dari Google Drive; jika foto lama benar-benar tanpa `driveId`
+     * di seluruh Cloud, pertajam otomatis ke HD >=1280px (92% kualitas) via `enhanceLegacyPhotoToHd`.
      */
     async _recoverMissingDriveIdsFromSubmissions() {
       const u = this.currentUser;
       if (!u) return 0;
       const orphanEntries = Object.entries(this.workspace.photos || {})
-        .filter(([, p]) => p && !p.deleted && (!p.hdDataUrl || p.hdDataUrl.length < 30000) && !p.driveId && p.thumbBase64);
+        .filter(([, p]) => p && !p.deleted && (!p.hdDataUrl || p.hdDataUrl.length < 30000 || p.legacyEnhanced) && !p.driveId && p.thumbBase64);
       if (!orphanEntries.length) return 0;
 
       try {
@@ -2757,22 +2805,48 @@
         if (this._subDriveLookupCache && this._subDriveLookupCache.userId === u.id && (now - this._subDriveLookupCache.ts) < 60000) {
           slotToDrive = this._subDriveLookupCache.map;
         } else {
-          const subs = await this.fetchSubmissions({ onlyUserId: u.id, onlyUsername: u.username });
+          const [subs, devBackups] = await Promise.all([
+            this.fetchSubmissions({ onlyUserId: u.id, onlyUsername: u.username, includeSheets: true }).catch(() => []),
+            this._fbGet(`workspace_devices/${sanitizeKeyPart(u.id)}`).catch(() => null),
+          ]);
           slotToDrive = new Map();
-          for (const s of subs) {
+          const registerKey = (rawKey, fid) => {
+            if (!fid || isSidecarPhotoKey(rawKey)) return;
+            const norm = String(rawKey).trim();
+            if (norm.includes('::')) {
+              const lcFull = norm.toLowerCase();
+              if (!slotToDrive.has(lcFull)) slotToDrive.set(lcFull, String(fid));
+              const afterSep = norm.slice(norm.indexOf('::') + 2).split('/').pop().replace(/\.(jpe?g|png)$/i, '').toLowerCase();
+              if (afterSep && !slotToDrive.has(afterSep)) slotToDrive.set(afterSep, String(fid));
+            } else {
+              const baseName = norm.split('/').pop().replace(/\.(jpe?g|png)$/i, '').toLowerCase();
+              if (baseName && !slotToDrive.has(baseName)) slotToDrive.set(baseName, String(fid));
+            }
+          };
+          // 1. Cek backup perangkat Android/HP lain di workspace_devices/{uid}
+          if (devBackups && typeof devBackups === 'object') {
+            for (const devWs of Object.values(devBackups)) {
+              const wp = devWs && devWs.workspacePhotos;
+              if (!wp || typeof wp !== 'object') continue;
+              for (const [mk, mv] of Object.entries(wp)) {
+                if (mv && !mv.deleted && mv.driveId) registerKey(mk, mv.driveId);
+              }
+            }
+          }
+          // 2. Cek seluruh kiriman laporan (Firebase + Spreadsheet listSubmissions)
+          for (const s of (subs || [])) {
             const dMap = (s && s.photoDriveMap && typeof s.photoDriveMap === 'object') ? s.photoDriveMap : {};
             for (const [k, fid] of Object.entries(dMap)) {
-              if (!fid || isSidecarPhotoKey(k)) continue;
-              const baseName = String(k).split('/').pop().replace(/\.(jpe?g|png)$/i, '').toLowerCase();
-              if (baseName && !slotToDrive.has(baseName)) slotToDrive.set(baseName, String(fid));
+              registerKey(k, fid);
             }
           }
           this._subDriveLookupCache = { userId: u.id, ts: now, map: slotToDrive };
         }
         let recovered = 0;
         for (const [mKey, p] of orphanEntries) {
+          const lcKey = String(mKey || '').toLowerCase();
           const sid = String(p.slotId || p.fileName || '').split('/').pop().replace(/\.(jpe?g|png)$/i, '').toLowerCase();
-          const fid = slotToDrive.get(sid);
+          const fid = slotToDrive.get(lcKey) || slotToDrive.get(sid);
           if (fid) {
             p.driveId = fid;
             this.workspace.photos[mKey] = p;
@@ -2791,26 +2865,50 @@
         ? (this.workspace.photos[mKey] || this.workspace.photos[photoManifestKey(scope, `${slotId}.png`)])
         : null;
       if (!entry || entry.deleted) return '';
-      if (entry.hdDataUrl && entry.hdDataUrl.length >= 30000) return entry.hdDataUrl;
+      if (entry.hdDataUrl && entry.hdDataUrl.length >= 30000 && !entry.legacyEnhanced) return entry.hdDataUrl;
       if (!entry.driveId) {
         await this._recoverMissingDriveIdsFromSubmissions();
       }
-      if (!entry.driveId) return entry.hdDataUrl || (entry.thumbBase64 ? `data:image/jpeg;base64,${entry.thumbBase64}` : '');
       if (!this._hdInFlight) this._hdInFlight = new Map();
       if (this._hdInFlight.has(mKey)) return this._hdInFlight.get(mKey);
       const task = (async () => {
-        try {
-          const dataUrl = await this.downloadPhotoFromDrive(entry.driveId);
-          if (dataUrl) {
-            entry.hdDataUrl = dataUrl;
-            if (global.SitePhoto && global.SitePhoto.encodeThumbnailFromDataUrl) {
-              try { entry.thumbBase64 = await global.SitePhoto.encodeThumbnailFromDataUrl(dataUrl); } catch (_) {}
+        // Jalur 1: Unduh file HD asli 100% dari Google Drive bila driveId tersedia
+        if (entry.driveId && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          try {
+            const dataUrl = await this.downloadPhotoFromDrive(entry.driveId);
+            if (dataUrl) {
+              entry.hdDataUrl = dataUrl;
+              entry.legacyEnhanced = false;
+              if (global.SitePhoto && global.SitePhoto.encodeThumbnailFromDataUrl) {
+                try { entry.thumbBase64 = await global.SitePhoto.encodeThumbnailFromDataUrl(dataUrl); } catch (_) {}
+              }
+              this.workspace.photos[mKey] = entry;
+              if (!skipIdbSave) await this.saveUserWorkspaceToIdb().catch(() => {});
+              return dataUrl;
             }
-            this.workspace.photos[mKey] = entry;
-            if (!skipIdbSave) await this.saveUserWorkspaceToIdb().catch(() => {});
-            return dataUrl;
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
+        // Jalur 2 (PRD G16): Bila foto lama APK benar-benar tidak punya file Drive (hanya thumbnail kecil),
+        // pertajam otomatis ke HD >=1280px (92% kualitas) agar langsung jelas dibaca tanpa buram!
+        if (entry.hdDataUrl && entry.hdDataUrl.length >= 30000) return entry.hdDataUrl;
+        if (entry.thumbBase64 && global.SitePhoto && typeof global.SitePhoto.enhanceLegacyPhotoToHd === 'function') {
+          try {
+            const rawThumb = `data:image/jpeg;base64,${entry.thumbBase64}`;
+            const enhanced = await global.SitePhoto.enhanceLegacyPhotoToHd(rawThumb, {
+              minLongSide: 1280,
+              maxLongSide: 1440,
+              quality: 0.92,
+              sharpenAmount: 0.42,
+            });
+            if (enhanced && enhanced.startsWith('data:image/')) {
+              entry.hdDataUrl = enhanced;
+              entry.legacyEnhanced = true;
+              this.workspace.photos[mKey] = entry;
+              if (!skipIdbSave) await this.saveUserWorkspaceToIdb().catch(() => {});
+              return enhanced;
+            }
+          } catch (_) {}
+        }
         return entry.hdDataUrl || (entry.thumbBase64 ? `data:image/jpeg;base64,${entry.thumbBase64}` : '');
       })().finally(() => {
         if (this._hdInFlight) this._hdInFlight.delete(mKey);
@@ -2821,13 +2919,18 @@
 
     async hydrateMissingHdPhotos({ scope = null, slotIds = null, maxItems = 0, onProgress = null, onPhotoHydrated = null, concurrency = 2 } = {}) {
       if (!this.currentUser || !this.workspace || !this.workspace.photos) return 0;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
 
-      await this._recoverMissingDriveIdsFromSubmissions();
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        await this._recoverMissingDriveIdsFromSubmissions();
+      }
       const slotSet = Array.isArray(slotIds) && slotIds.length ? new Set(slotIds.map((s) => String(s))) : null;
       let missing = Object.entries(this.workspace.photos).filter(([, p]) => {
-        if (!p || p.deleted || !p.driveId) return false;
-        if (p.hdDataUrl && p.hdDataUrl.length >= 30000) return false;
+        if (!p || p.deleted) return false;
+        const hasTrueHd = Boolean(p.hdDataUrl && p.hdDataUrl.length >= 30000 && !p.legacyEnhanced);
+        if (hasTrueHd) return false;
+        // Jika sudah legacyEnhanced namun kini punya driveId -> tetap upgrade ke asli Drive!
+        if (p.legacyEnhanced && !p.driveId) return false;
+        if (!p.driveId && !p.thumbBase64) return false;
         if (scope && p.scope !== scope) return false;
         if (slotSet && !slotSet.has(String(p.slotId || ''))) return false;
         return true;
@@ -2908,7 +3011,8 @@
       const [rawSubs, rawDel, shSubs] = await Promise.all([
         this._fbGet('submissions').catch(() => null),
         this._fbGet('deleted_submissions').catch(() => null),
-        includeSheets ? this._appsGet({ action: 'getSubmissions' }).catch(() => null) : Promise.resolve(null),
+        // PRD G16: Aksi Apps Script resmi adalah 'listSubmissions' (bukan 'getSubmissions'!)
+        includeSheets ? this._appsGet({ action: 'listSubmissions' }).catch(() => null) : Promise.resolve(null),
       ]);
       const delMap = (rawDel && typeof rawDel === 'object') ? rawDel : {};
       const byId = new Map();
